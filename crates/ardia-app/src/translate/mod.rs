@@ -1313,7 +1313,8 @@ impl AppCoordinator {
         } else {
             self.translate_to_idle(tab);
         }
-        let _ = self.page_call(tab, PageOp::Revert, &[]).await;
+        let token = before.token().unwrap_or_default();
+        let _ = self.page_call(tab, PageOp::Revert, &[json!(token)]).await;
         if !quiet
             && !before.is_idle()
             && let Some(source) = before.source()
