@@ -31,6 +31,24 @@ pub const CERT_UNKNOWN_ROOT: i64 = -1203;
 pub const CERT_NOT_YET_VALID: i64 = -1204;
 pub const CLIENT_CERT_REJECTED: i64 = -1205;
 pub const CLIENT_CERT_REQUIRED: i64 = -1206;
+pub const WEBKIT_ERROR_DOMAIN: &str = "WebKitErrorDomain";
+pub const RESTRICTED_PORT: i64 = 103;
+
+const RESTRICTED_PORTS: &[u16] = &[
+    0, 1, 7, 9, 11, 13, 15, 17, 19, 20, 21, 22, 23, 25, 37, 42, 43, 53, 69, 77, 79, 87, 95, 101,
+    102, 103, 104, 109, 110, 111, 113, 115, 117, 119, 123, 135, 137, 139, 143, 161, 179, 389, 427,
+    465, 512, 513, 514, 515, 526, 530, 531, 532, 540, 548, 554, 556, 563, 587, 601, 636, 989, 990,
+    993, 995, 1719, 1720, 1723, 2049, 3659, 4045, 4190, 5060, 5061, 6000, 6566, 6665, 6666, 6667,
+    6668, 6669, 6679, 6697, 10080,
+];
+
+pub fn is_restricted_port(url: &str) -> bool {
+    url::Url::parse(url).is_ok_and(|u| {
+        matches!(u.scheme(), "http" | "https")
+            && u.port()
+                .is_some_and(|port| RESTRICTED_PORTS.contains(&port))
+    })
+}
 
 pub fn elided_prompt_text(text: &str) -> String {
     if text.chars().count() <= PROMPT_TEXT_LIMIT {
@@ -184,6 +202,13 @@ fn net_error(domain: &str, code: i64, host: &str, url: &str) -> NetError {
         code,
         suggestions,
     };
+    let moved = format!(
+        "The webpage at <strong>{}</strong> might be temporarily down or it may have moved permanently to a new web address.",
+        escape(url)
+    );
+    if domain == WEBKIT_ERROR_DOMAIN && code == RESTRICTED_PORT {
+        return made(unreachable, moved, "ERR_UNSAFE_PORT", None);
+    }
     if domain != NSURL_ERROR_DOMAIN {
         return made(
             broken,
@@ -271,15 +296,7 @@ fn net_error(domain: &str, code: i64, host: &str, url: &str) -> NetError {
             "ERR_UNKNOWN_URL_SCHEME",
             None,
         ),
-        _ => made(
-            unreachable,
-            format!(
-                "The webpage at <strong>{}</strong> might be temporarily down or it may have moved permanently to a new web address.",
-                escape(url)
-            ),
-            "ERR_FAILED",
-            None,
-        ),
+        _ => made(unreachable, moved, "ERR_FAILED", None),
     }
 }
 
