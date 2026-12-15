@@ -28,8 +28,9 @@ const fixture = `
   const pid = Number(readFileSync("pid"));
   onCancel(() => {
     let reads = 0;
-    const app = { pid, ownPids: () => {
+    const app = { pid: mode === "reparented" ? 0 : pid, ownPids: () => {
       if (mode === "flaky" && ++reads <= 2) throw new Error("ps was interrupted");
+      if (mode === "reparented" && ++reads > 1) return [];
       return isAlive(pid) ? [{ pid }] : [];
     } };
     try {
@@ -43,7 +44,7 @@ const fixture = `
   setInterval(() => {}, 1000);
 `;
 
-for (const [signal, code, mode] of [["SIGHUP", 129, "slow"], ["SIGTERM", 143, "stubborn"], ["SIGINT", 130, "flaky"]]) {
+for (const [signal, code, mode] of [["SIGHUP", 129, "slow"], ["SIGTERM", 143, "stubborn"], ["SIGINT", 130, "flaky"], ["SIGTERM", 143, "reparented"]]) {
   test(`${signal} waits for a ${mode} browser before releasing the lock`, { timeout: 10_000 }, async (t) => {
     const cwd = mkdtempSync(join(tmpdir(), "rival-stop-"));
     const child = spawn(process.execPath, ["--input-type=module", "-e", fixture, mode], { cwd, stdio: ["ignore", "pipe", "inherit"] });
