@@ -927,11 +927,16 @@ impl Platform for MacPlatform {
     }
 
     fn open_url(&self, url: &str) {
-        let Some(url) = NSURL::URLWithString(&NSString::from_str(url)) else {
-            log::error!("Failed to create NSURL from string: {url}");
-            return;
-        };
-        NSWorkspace::sharedWorkspace().openURL(&url);
+        let url = url.to_owned();
+        self.background_executor()
+            .spawn(async move {
+                let Some(url) = NSURL::URLWithString(&NSString::from_str(&url)) else {
+                    log::error!("Failed to create NSURL from string: {url}");
+                    return;
+                };
+                NSWorkspace::sharedWorkspace().openURL(&url);
+            })
+            .detach();
     }
 
     #[cold]

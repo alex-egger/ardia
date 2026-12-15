@@ -1313,15 +1313,8 @@ fn open_external(url: &str, from: Option<TabId>) {
         }
         return;
     }
-    let Some(target) = NSURL::URLWithString(&ns(url)) else {
-        return;
-    };
-    let opened: bool = unsafe {
-        let workspace: Retained<AnyObject> = msg_send![objc2::class!(NSWorkspace), sharedWorkspace];
-        msg_send![&*workspace, openURL: &*target]
-    };
-    if opened && let Some(host) = crate::host::current() {
-        host.external_opened(url, from);
+    if let Some(host) = crate::host::current() {
+        host.open_external(url, from);
     }
 }
 

@@ -274,7 +274,7 @@ impl AppCoordinator {
             return Ok(CommandOutcome::Ran);
         };
         ardia_telemetry::counts::count("page_links_emailed");
-        open_external(&link, self.config().background);
+        open_external(self, &link);
         Ok(CommandOutcome::Ran)
     }
 
