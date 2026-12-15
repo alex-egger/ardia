@@ -7,7 +7,7 @@ export function stopApps(apps, { termMs = 15_000, killMs = 5_000, pollMs = 200 }
     try {
       known.set(app, app.ownPids().map((p) => p.pid));
     } catch {
-      known.set(app, (known.get(app) ?? []).filter(isAlive));
+      known.set(app, (known.get(app) ?? [app.pid]).filter(isAlive));
     }
     return known.get(app);
   });

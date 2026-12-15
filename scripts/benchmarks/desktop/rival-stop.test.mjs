@@ -28,8 +28,8 @@ const fixture = `
   const pid = Number(readFileSync("pid"));
   onCancel(() => {
     let reads = 0;
-    const app = { ownPids: () => {
-      if (mode === "flaky" && ++reads === 2) throw new Error("ps was interrupted");
+    const app = { pid, ownPids: () => {
+      if (mode === "flaky" && ++reads <= 2) throw new Error("ps was interrupted");
       return isAlive(pid) ? [{ pid }] : [];
     } };
     try {
@@ -69,5 +69,6 @@ test("both rival benches cancel through rival-stop", () => {
     const source = readFileSync(new URL(bench, import.meta.url), "utf8");
     assert.match(source, /^onCancel\(/m);
     assert.doesNotMatch(source, /process\.on\("SIG/);
+    assert.match(source, /^onCancel\(\(\) => \{\n  try \{\n    stopApps\(live\);[\s\S]*?\} finally \{[^}]*releaseLock\(\);\n  \}\n\}\);/m);
   }
 });
