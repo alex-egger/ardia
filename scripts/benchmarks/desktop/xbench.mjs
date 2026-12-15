@@ -83,6 +83,7 @@ import { appIdentity, copyCachedTemplate, fileSha256, keyProblems, lookupTemplat
 import { templateSizes } from "./template-state.mjs";
 import { median } from "./median.mjs";
 import { kindOf, processRows } from "./processes.mjs";
+import { onCancel, stopApps } from "./rival-stop.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(here, "../../..");
@@ -1286,21 +1287,14 @@ function clean(names) {
 const names = opt.browsers.split(",").filter(Boolean);
 for (const n of names) if (!spec(n)) throw new Error(`unknown browser ${n}`);
 const command = positionals[0];
-for (const signal of ["SIGINT", "SIGTERM"])
-  process.on(signal, () => {
-    for (const app of live) {
-      for (const p of app.ownPids()) try {
-        process.kill(p.pid, "SIGTERM");
-      } catch {}
-      if (app.prefs) spawnSync("sleep", ["3"]);
-      try {
-        app.prefs?.restore();
-      } catch {}
-    }
-    gate.stop();
-    if (lockHeld) releaseLock();
-    process.exit(130);
-  });
+onCancel(() => {
+  stopApps(live);
+  for (const app of live) try {
+    app.prefs?.restore();
+  } catch {}
+  gate.stop();
+  if (lockHeld) releaseLock();
+});
 if (command === "report") {
   const result = report(names);
   const file = resolve(opt.json ?? join(out, "bench.json"));
