@@ -907,11 +907,14 @@ function clean(names) {
 const names = opt.browsers.split(",").filter(Boolean);
 for (const n of names) if (!spec(n)) throw new Error(`unknown browser ${n}`);
 onCancel(() => {
-  stopApps(live);
-  for (const app of live) try {
-    app.prefs?.restore();
-  } catch {}
-  if (lockHeld) releaseLock();
+  try {
+    stopApps(live);
+    for (const app of live) try {
+      app.prefs?.restore();
+    } catch {}
+  } finally {
+    if (lockHeld) releaseLock();
+  }
 });
 const command = positionals[0];
 if (command === "report") {

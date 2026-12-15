@@ -1288,12 +1288,15 @@ const names = opt.browsers.split(",").filter(Boolean);
 for (const n of names) if (!spec(n)) throw new Error(`unknown browser ${n}`);
 const command = positionals[0];
 onCancel(() => {
-  stopApps(live);
-  for (const app of live) try {
-    app.prefs?.restore();
-  } catch {}
-  gate.stop();
-  if (lockHeld) releaseLock();
+  try {
+    stopApps(live);
+    for (const app of live) try {
+      app.prefs?.restore();
+    } catch {}
+  } finally {
+    gate.stop();
+    if (lockHeld) releaseLock();
+  }
 });
 if (command === "report") {
   const result = report(names);

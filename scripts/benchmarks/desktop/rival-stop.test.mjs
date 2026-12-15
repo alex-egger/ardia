@@ -27,16 +27,23 @@ const fixture = `
   execFileSync("sh", ["-c", '"$@" & echo $! > pid', "sh", process.execPath, "-e", ${JSON.stringify(browser)}, mode], { stdio: "inherit" });
   const pid = Number(readFileSync("pid"));
   onCancel(() => {
-    const app = { ownPids: () => isAlive(pid) ? [{ pid }] : [] };
-    stopApps([app], { termMs: mode === "slow" ? 3000 : 100, killMs: 2000, pollMs: 20 });
-    writeFileSync("released", String(isAlive(pid)));
+    let reads = 0;
+    const app = { ownPids: () => {
+      if (mode === "flaky" && ++reads === 2) throw new Error("ps was interrupted");
+      return isAlive(pid) ? [{ pid }] : [];
+    } };
+    try {
+      stopApps([app], { termMs: mode === "slow" ? 3000 : 100, killMs: 2000, pollMs: 20 });
+    } finally {
+      writeFileSync("released", String(isAlive(pid)));
+    }
   });
   while (!existsSync("ready")) await setTimeout(10);
   console.log("ready");
   setInterval(() => {}, 1000);
 `;
 
-for (const [signal, code, mode] of [["SIGHUP", 129, "slow"], ["SIGTERM", 143, "stubborn"]]) {
+for (const [signal, code, mode] of [["SIGHUP", 129, "slow"], ["SIGTERM", 143, "stubborn"], ["SIGINT", 130, "flaky"]]) {
   test(`${signal} waits for a ${mode} browser before releasing the lock`, { timeout: 10_000 }, async (t) => {
     const cwd = mkdtempSync(join(tmpdir(), "rival-stop-"));
     const child = spawn(process.execPath, ["--input-type=module", "-e", fixture, mode], { cwd, stdio: ["ignore", "pipe", "inherit"] });
@@ -56,3 +63,11 @@ for (const [signal, code, mode] of [["SIGHUP", 129, "slow"], ["SIGTERM", 143, "s
     }
   });
 }
+
+test("both rival benches cancel through rival-stop", () => {
+  for (const bench of ["energy.mjs", "xbench.mjs"]) {
+    const source = readFileSync(new URL(bench, import.meta.url), "utf8");
+    assert.match(source, /^onCancel\(/m);
+    assert.doesNotMatch(source, /process\.on\("SIG/);
+  }
+});
