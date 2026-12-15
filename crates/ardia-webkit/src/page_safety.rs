@@ -1814,24 +1814,6 @@ fn strict_decision(
     false
 }
 
-fn restricted_port_decision(delegate: &PageDelegate, web: &WKWebView, url: &str) -> bool {
-    let error_page_loading =
-        with_safety(delegate, |s| s.restricted_port_page.take()).as_deref() == Some(url);
-    if error_page_loading || !text::is_restricted_port(url) {
-        return true;
-    }
-    with_safety(delegate, |s| s.restricted_port_page = Some(url.to_owned()));
-    show_error_page(
-        delegate,
-        web,
-        text::WEBKIT_ERROR_DOMAIN,
-        text::RESTRICTED_PORT,
-        url,
-    );
-    delegate.queue_navigation();
-    false
-}
-
 fn show_strict_block(delegate: &PageDelegate, web: &WKWebView, url: &str) {
     let token = new_token(delegate);
     with_safety(delegate, |s| {

@@ -1215,11 +1215,10 @@ mod mac {
                 }
             }
             if main {
-                if !restricted_port_decision(self, _web, &text) {
-                    return WKNavigationActionPolicy::Cancel;
-                }
                 let exempt = crate::content_rules::configure(preferences, &text);
-                if !strict_decision(self, _web, action, &text, exempt) {
+                if !restricted_port_decision(self, _web, &text)
+                    || !strict_decision(self, _web, action, &text, exempt)
+                {
                     return WKNavigationActionPolicy::Cancel;
                 }
             }
@@ -3575,6 +3574,7 @@ mod mac {
     }
 
     include!("page_safety.rs");
+    include!("page_restricted_port.rs");
 }
 
 #[cfg(target_os = "macos")]

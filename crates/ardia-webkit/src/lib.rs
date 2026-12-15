@@ -29,6 +29,7 @@ pub mod permissions;
 pub mod plugin_bridge;
 #[cfg(target_os = "macos")]
 pub mod plugin_scripts;
+pub mod restricted_port;
 pub mod retiring;
 pub mod services;
 pub mod site_answers;
