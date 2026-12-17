@@ -76,7 +76,7 @@ impl ChoiceCard {
                 selected,
                 p,
             )
-            .p(px(space::ML))
+            .p(px(PushButton::card_padding(space::ML, selected)))
             .flex()
             .flex_col()
             .gap(px(CHOICE_CARD_GAP)),

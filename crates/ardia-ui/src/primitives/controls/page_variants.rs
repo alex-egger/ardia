@@ -27,11 +27,11 @@ impl super::PushButton {
         selected: bool,
         p: &Palette,
     ) -> Stateful<Div> {
-        Self::card(id, label, selected, p).px(px(space::L))
+        Self::card(id, label, selected, p).px(px(Self::card_padding(space::L, selected)))
     }
 
     pub(crate) fn card_row_face<E: Styled>(face: E, selected: bool, p: &Palette) -> E {
-        Self::card_face(face, selected, p).px(px(space::L))
+        Self::card_face(face, selected, p).px(px(Self::card_padding(space::L, selected)))
     }
 
     pub(crate) fn card_tile(
@@ -40,7 +40,7 @@ impl super::PushButton {
         selected: bool,
         p: &Palette,
     ) -> Stateful<Div> {
-        Self::card(id, label, selected, p).p(px(space::ML))
+        Self::card(id, label, selected, p).p(px(Self::card_padding(space::ML, selected)))
     }
 
     pub(crate) fn picture_frame(

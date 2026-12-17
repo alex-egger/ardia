@@ -2549,11 +2549,20 @@ fn app_icon_picker(view: &SettingsWindowView, row: &'static Row) -> AnyElement {
             )
             .child(
                 div()
-                    .flex()
-                    .items_center()
-                    .gap(px(space::XS))
+                    .relative()
+                    .max_w_full()
                     .when(selected, |this| {
-                        this.child(icon(Icon::CheckCircleFill, 12., p.form_accent))
+                        this.child(
+                            div()
+                                .absolute()
+                                .top_0()
+                                .bottom_0()
+                                .right(gpui::relative(1.))
+                                .pr(px(space::XS))
+                                .flex()
+                                .items_center()
+                                .child(icon(Icon::CheckCircleFill, 12., p.form_accent)),
+                        )
                     })
                     .child(
                         div()
