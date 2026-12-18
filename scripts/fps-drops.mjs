@@ -1,0 +1,183 @@
+#!/usr/bin/env node
+import { closeSync, constants, fstatSync, openSync, readSync, watch } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
+import { clickhouse } from "./telemetry-env.mjs";
+
+const usage = `node scripts/fps-drops.mjs [--data-dir DIR]
+Follow local FPS drops, slow frames and suspected dead clicks with usage sharing enabled.
+Defaults to ARDIA_DATA_DIR or the installed app. Press Ctrl+C to stop.
+
+node scripts/fps-drops.mjs --prod
+Show one aggregate production report covering the past hour.`;
+
+const events = ["app_fps_drop", "app_slow_frame", "app_suspected_dead_click"];
+const activities = ["profile_swipe", "tab_drag", "scroll", "animation", "keyboard", "click", "pointer", "gesture", "drag", "redraw"];
+const components = [
+  "sidebar", "window", "settings", "omnibox", "onboarding", "plugins", "primitives", "bookmarks_bar",
+  "ntp", "media", "import", "alert", "little_search", "ui",
+];
+const controls = [
+  "control", "button", "tab", "menu_item", "toggle", "link", "icon_button", "tab_close", "new_tab", "profile_switch",
+  "group_toggle", "pinned_fold", "settings_toggle", "sidebar_toggle", "find_close", "downloads", "site_controls", "extensions",
+];
+const reasons = ["no_dispatch", "unchanged"];
+const windows = ["main", "settings", "onboarding", "little"];
+const sources = ["displayed", "submitted"];
+const clickWindows = [...windows, "import", "inspector"];
+const integer = (value, min, max) => Number.isSafeInteger(value) && value >= min && value <= max;
+const validHz = (value) => Number.isFinite(value) && value >= 10 && value <= 1000;
+const knownClick = (window, control, reason) => clickWindows.includes(window) && controls.includes(control) && reasons.includes(reason);
+const ms = (us) => (us / 1000).toFixed(2);
+const day = (at) => new Date(at).toISOString().slice(0, 10);
+
+function dataDir() {
+  if (process.env.ARDIA_DATA_DIR) return process.env.ARDIA_DATA_DIR;
+  if (process.platform === "darwin") return join(homedir(), "Library/Application Support/com.ardia.browser");
+  if (process.platform === "win32") return join(process.env.LOCALAPPDATA || join(homedir(), "AppData/Local"), "Ardia");
+  return join(process.env.XDG_DATA_HOME || join(homedir(), ".local/share"), "ardia-gpui");
+}
+
+function describe(event, props) {
+  const { window_kind, activity, target_hz, work_us, component, request_line } = props;
+  if (event === "app_suspected_dead_click") {
+    const { control, reason, attempts, wait_ms } = props;
+    if (!knownClick(window_kind, control, reason) || !integer(attempts, 1, 255) || !integer(wait_ms, 1, 60000)) return;
+    return `suspected dead click  ${window_kind} ${control} ${reason}  attempts ${attempts}  waited ${wait_ms} ms`;
+  }
+  if (!windows.includes(window_kind) || !activities.includes(activity) || !validHz(target_hz) || !integer(work_us, 0, 3600000000)) return;
+  let site = "";
+  if (component !== undefined || request_line !== undefined) {
+    if (!components.includes(component) || !integer(request_line, 1, 1000000)) return;
+    site = `  ${component} line ${request_line}`;
+  }
+  if (event === "app_slow_frame") {
+    if (!work_us) return;
+    return `slow frame  ${activity} ${window_kind}  work ${ms(work_us)} ms / ${(1000 / target_hz).toFixed(2)} ms at ${target_hz} Hz${site}`;
+  }
+  const { fps_source, fps, frame_gap_us, missed_refreshes } = props;
+  if (!sources.includes(fps_source) || !Number.isFinite(fps) || fps <= 0 || fps > 1000
+    || !integer(frame_gap_us, 1, 2000000) || !integer(missed_refreshes, 1, 2000)) return;
+  return `${activity} ${window_kind} ${fps_source}  ${fps.toFixed(1)} FPS / ${target_hz} Hz  gap ${ms(frame_gap_us)} ms  work ${ms(work_us)} ms  missed ${missed_refreshes}${site}`;
+}
+
+function diagnostic(line) {
+  if (line.length > 256000 || !line.includes('"app_')) return;
+  let row;
+  try { row = JSON.parse(line); } catch { return; }
+  if (!events.includes(row?.event) || !Number.isSafeInteger(row.at)) return;
+  const text = describe(row.event, row.properties ?? {});
+  if (text) return { at: row.at, text };
+}
+
+export function localReader(dir, emit, clock = Date.now) {
+  const start = clock();
+  const files = new Map();
+  let initial = true;
+  function scan() {
+    const now = clock();
+    const yesterday = day(now - 86400000);
+    for (const name of files.keys()) if (name < yesterday) files.delete(name);
+    for (const name of [yesterday, day(now)]) {
+      if (name < day(start)) continue;
+      let fd;
+      try {
+        fd = openSync(join(dir, `${name}.jsonl`), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+        const stat = fstatSync(fd);
+        if (!stat.isFile()) continue;
+        const { ino, dev, size, mtimeMs } = stat;
+        const prev = files.get(name);
+        const same = prev?.ino === ino && prev.dev === dev;
+        if (same && size === prev.size && mtimeMs === prev.mtimeMs) continue;
+        const append = same && size > prev.size;
+        const offset = initial ? size : append ? prev.offset : 0;
+        const floor = append ? start - 1 : prev?.last ?? start - 1;
+        let last = prev?.last ?? start - 1;
+        const from = Math.max(offset, size - 8 * 1024 * 1024);
+        const bytes = Buffer.allocUnsafe(size - from);
+        const end = bytes.subarray(0, readSync(fd, bytes, 0, bytes.length, from)).lastIndexOf(10) + 1;
+        for (const line of bytes.toString("utf8", 0, end).split("\n")) {
+          const record = diagnostic(line);
+          if (!record || record.at <= floor || record.at > clock()) continue;
+          last = Math.max(last, record.at);
+          emit(`${new Date(record.at).toISOString().slice(11, 23)}Z  ${record.text}`);
+        }
+        files.set(name, { ino, dev, size, mtimeMs, offset: from + end, last });
+      } catch (error) {
+        if (error.code !== "ENOENT") throw error;
+      } finally {
+        if (fd !== undefined) closeSync(fd);
+      }
+    }
+    initial = false;
+  }
+  scan();
+  return scan;
+}
+
+function follow(root) {
+  const dir = join(root, "Telemetry/local");
+  const scan = localReader(dir, console.log);
+  let watcher;
+  function tick() {
+    try {
+      scan();
+      watcher ??= watch(dir, tick).on("error", () => { watcher = undefined; });
+    } catch (error) {
+      if (error.code !== "ENOENT") {
+        console.error("Could not read local telemetry. Check the data directory and permissions.");
+        process.exit(1);
+      }
+    }
+  }
+  tick();
+  setInterval(tick, 1000);
+  console.error("Following local FPS drops, slow frames and suspected dead clicks. Requires usage sharing and a supported build. Ctrl+C stops.");
+}
+
+export async function production(query = clickhouse) {
+  const rows = await query(`SELECT event, properties['window_kind'] AS surface,
+    if(event = 'app_suspected_dead_click', properties['control'], properties['activity']) AS category,
+    multiIf(event = 'app_suspected_dead_click', properties['reason'], event = 'app_slow_frame', '', properties['fps_source']) AS detail,
+    if(event = 'app_suspected_dead_click', 0, round(toFloat64OrNull(properties['target_hz']))) AS hz, count(),
+    median(toFloat64OrNull(properties['fps'])), quantile(0.95)(toFloat64OrNull(properties['frame_gap_us'])),
+    quantile(0.95)(toFloat64OrNull(properties['work_us']))
+    FROM telemetry.events WHERE event IN ('${events.join("','")}') AND timestamp >= now() - INTERVAL 1 HOUR AND timestamp < now()
+    AND source = 'ardia-app' AND properties['$environment'] = 'production'
+    AND ((event = 'app_suspected_dead_click' AND surface IN ('${clickWindows.join("','")}')
+      AND category IN ('${controls.join("','")}') AND detail IN ('${reasons.join("','")}'))
+      OR (event IN ('app_fps_drop','app_slow_frame') AND surface IN ('${windows.join("','")}')
+      AND category IN ('${activities.join("','")}') AND hz BETWEEN 10 AND 1000
+      AND (event = 'app_slow_frame' OR detail IN ('${sources.join("','")}'))))
+    GROUP BY event, surface, category, detail, hz ORDER BY count() DESC LIMIT 20 BY event`);
+  const lines = [];
+  for (const [event, window, category, detail, hz, count, fps, gap, work] of rows) {
+    const n = Number(count);
+    if (!Number.isSafeInteger(n) || n <= 0) continue;
+    if (event === "app_suspected_dead_click") {
+      if (knownClick(window, category, detail)) lines.push(`${window} ${category} ${detail}  ${n} suspected dead clicks`);
+      continue;
+    }
+    if (!windows.includes(window) || !activities.includes(category) || !validHz(hz) || !Number.isFinite(work)) continue;
+    if (event === "app_slow_frame") {
+      lines.push(`${category} ${window} ${hz} Hz  ${n} slow frames  p95 work ${ms(work)} ms`);
+    } else if (event === "app_fps_drop" && sources.includes(detail) && [fps, gap].every(Number.isFinite)) {
+      lines.push(`${category} ${window} ${detail} ${hz} Hz  ${n} drops  median ${fps.toFixed(1)} FPS  p95 gap ${ms(gap)} ms  p95 work ${ms(work)} ms`);
+    }
+  }
+  return lines.length ? ["Recorded production events over the last hour", ...lines].join("\n") : "No production FPS drops, slow frames or suspected dead clicks recorded in the last hour.";
+}
+
+if (import.meta.main) {
+  const args = process.argv.slice(2);
+  try {
+    if (!args.length) follow(dataDir());
+    else if (args.length === 2 && args[0] === "--data-dir" && args[1] && !args[1].startsWith("-")) follow(args[1]);
+    else if (args.length === 1 && args[0] === "--prod") console.log(await production());
+    else if (args.length === 1 && ["--help", "-h"].includes(args[0])) console.log(usage);
+    else { console.error(usage); process.exitCode = 2; }
+  } catch {
+    console.error(args[0] === "--prod" ? "Could not read production telemetry. Check telemetry.env and connectivity." : "Could not read local telemetry. Check the data directory and permissions.");
+    process.exitCode = 1;
+  }
+}

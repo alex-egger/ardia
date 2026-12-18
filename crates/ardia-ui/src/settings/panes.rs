@@ -1130,7 +1130,7 @@ fn toggle(
     on: bool,
     msg: impl Fn(bool) -> Msg + 'static,
 ) -> AnyElement {
-    toggle_in(view, key, on, false, msg)
+    toggle_in(view, key, on, false, None, msg)
 }
 
 pub fn toggle_label(key: &str) -> SharedString {
@@ -1151,6 +1151,7 @@ fn toggle_in(
     key: &'static str,
     on: bool,
     disabled: bool,
+    observed_control: Option<u16>,
     msg: impl Fn(bool) -> Msg + 'static,
 ) -> AnyElement {
     let emit = view.emit.clone();
@@ -1163,6 +1164,7 @@ fn toggle_in(
                 &view.look.p,
             )
             .label(toggle_label(key))
+            .observed_control(observed_control)
             .disabled(disabled)
             .on_toggle(move |value, window, cx| emit.send(msg(value), window, cx)),
         )
@@ -1171,7 +1173,14 @@ fn toggle_in(
 
 pub(crate) fn setting_toggle(view: &SettingsWindowView, key: &'static str) -> AnyElement {
     let on = bool_value(&view.state.settings, key);
-    toggle_in(view, key, on, false, move |value| set(key, value))
+    toggle_in(
+        view,
+        key,
+        on,
+        false,
+        Some(crate::press_telemetry::dead_click::SETTINGS_TOGGLE),
+        move |value| set(key, value),
+    )
 }
 
 fn checklist(view: &SettingsWindowView, row: &'static Row, items: rows::Options) -> AnyElement {
@@ -2684,7 +2693,7 @@ fn custom_control(view: &SettingsWindowView, row: &'static Row, which: Custom) -
                 .as_ref()
                 .is_some_and(|current| current.ask_where_to_save);
             let locked = current.is_none_or(|current| current.managed);
-            toggle_in(view, "askWhereToSave", on, locked, |on| {
+            toggle_in(view, "askWhereToSave", on, locked, None, |on| {
                 Msg::Command(SharedString::from(format!("settings:askWhereToSave:{on}")))
             })
         }

@@ -659,6 +659,9 @@ fn field_control_button(
 ) -> crate::primitives::controls::IconButton {
     let p = c.p;
     crate::primitives::controls::IconButton::new(id, glyph, p)
+        .when(id == "field-site", |button| {
+            button.observed_control(crate::press_telemetry::dead_click::SITE_CONTROLS)
+        })
         .selector(id)
         .square(
             FIELD_CONTROL_BOX,

@@ -1,7 +1,10 @@
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::sync::Arc;
 
-use ardia_profile::{FrameSlot, InputKind, InputLatency, PresentedFrame, WindowFrames};
+use ardia_profile::{
+    FrameActivity, FrameCadence, FrameSlot, InputKind, InputLatency, PresentedFrame, WindowFrames,
+};
 use gpui::{
     AnyElement, App, Bounds, DispatchPhase, Element, GlobalElementId, InputLatencyKind,
     InputLatencySample, InspectorElementId, IntoElement, LayoutId, MouseDownEvent, Pixels,
@@ -49,26 +52,81 @@ pub fn input_latency(sample: &InputLatencySample) -> InputLatency {
     }
 }
 
+pub fn watch_main_window(id: &str, window: &Window, cx: &App) {
+    watch(FrameSlot::Main, Some(id.to_owned()), window, cx);
+}
+
 pub fn watch_window(slot: FrameSlot, window: &Window, cx: &App) {
+    watch(slot, None, window, cx);
+}
+
+fn watch(slot: FrameSlot, browser: Option<String>, window: &Window, cx: &App) {
     if !ardia_profile::ENABLED {
         return;
     }
     let id = window.window_handle().window_id().as_u64();
     watch_window_with(
         Rc::new(RefCell::new(WindowFrames::new(slot, id))),
+        browser,
         window,
         cx,
     );
 }
 
-fn watch_window_with(frames: Rc<RefCell<WindowFrames>>, window: &Window, cx: &App) {
+fn watch_window_with(
+    frames: Rc<RefCell<WindowFrames>>,
+    browser: Option<String>,
+    window: &Window,
+    cx: &App,
+) {
     let slot = frames.borrow().slot();
+    let cadence = Arc::new(FrameCadence::new(slot));
+    let monitor = Arc::clone(&cadence);
+    let displayed = window.on_display_time(Arc::new(move |at| monitor.displayed(at)));
+    let mut running = None;
     window
-        .on_frame_presented(move |timing, _, _| {
+        .on_frame_presented(move |timing, window, cx| {
             let frame = presented_frame(timing);
-            if crate::sidebar::drag::lifted_anywhere() {
+            let dragging = crate::sidebar::drag::lifted_anywhere();
+            if dragging {
                 ardia_profile::record(ardia_profile::Span::SidebarDragFrame, frame.draw());
             }
+            let origin = window.take_frame_origin();
+            let input = window.take_frame_input().and_then(|(kind, when)| {
+                (timing.submitted_at.saturating_duration_since(when)
+                    < std::time::Duration::from_millis(250))
+                .then(|| FrameActivity::from_input(kind))
+                .flatten()
+            });
+            let animated = window.has_pending_animation();
+            let activity = if browser
+                .as_deref()
+                .is_some_and(crate::sidebar::pager::active)
+            {
+                FrameActivity::ProfileSwipe
+            } else if dragging {
+                FrameActivity::TabDrag
+            } else {
+                input.or(running).unwrap_or(if animated {
+                    FrameActivity::Animation
+                } else {
+                    FrameActivity::Redraw
+                })
+            };
+            running = animated.then_some(activity);
+            let refresh = if window.is_visible() {
+                window.refresh_interval(cx)
+            } else {
+                None
+            };
+            cadence.submit_frame(
+                refresh,
+                activity,
+                animated,
+                origin,
+                frame.total(),
+                displayed,
+            );
             if let Ok(mut frames) = frames.try_borrow_mut() {
                 frames.presented(&frame);
             }
@@ -96,7 +154,8 @@ fn listen<const SLOT: u8>(window: &mut Window) {
             if phase.capture()
                 && let Some(slot) = FrameSlot::from_index(SLOT as usize)
             {
-                ardia_profile::note_input(slot, window.window_handle().window_id().as_u64());
+                let id = window.window_handle().window_id().as_u64();
+                ardia_profile::note_input(slot, id);
             }
         },
     );
@@ -230,7 +289,7 @@ mod tests {
         let watched = frames.clone();
         let window = cx.update(|cx| {
             cx.open_window(Default::default(), move |window, cx| {
-                watch_window_with(watched, window, cx);
+                watch_window_with(watched, None, window, cx);
                 cx.new(|_| Plain)
             })
             .expect("a test window")

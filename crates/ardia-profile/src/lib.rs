@@ -9,7 +9,7 @@ pub mod trace;
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, mpsc};
 use std::time::{Duration, Instant};
 
 use serde_json::{Map, Value};
@@ -20,13 +20,14 @@ pub use freeze::{
 pub use hist::{BUCKETS, Histogram, Snapshot, bucket_of, bucket_range};
 pub use names::{FrameMetric, FrameSlot, InputKind, Span, field_name};
 pub use record::{
-    ActionRow, CommandGuard, ENABLED, FRAME_BUDGET_US, FrameCounts, FramePacer, Hang, InputLatency,
-    LATENCY_BAND_NAMES, LATENCY_BANDS_US, Opening, PresentedFrame, STALL_FLOOR_US, SpanGuard,
-    WindowFrameMark, WindowFrames, actions, command, current_span, frame_counts, hang_total,
-    input_waited, keystroke_began, keystroke_handled, latency_band, main_busy_for,
-    mark_main_thread, note_input, note_window_input, now_ns, recent_hangs, record,
-    record_input_latency, record_latency_since, record_since, set_action_in_flight, span,
-    static_bytes, window_frame_counts, window_frame_mark, window_frames_since, window_opening,
+    ActionRow, CommandGuard, ENABLED, FRAME_BUDGET_US, FrameActivity, FrameCadence, FrameCounts,
+    FramePacer, Hang, InputLatency, LATENCY_BAND_NAMES, LATENCY_BANDS_US, Opening, PresentedFrame,
+    STALL_FLOOR_US, SpanGuard, WindowFps, WindowFrameMark, WindowFrames, actions, command,
+    current_span, frame_counts, hang_total, input_waited, keystroke_began, keystroke_handled,
+    latency_band, main_busy_for, mark_main_thread, note_input, note_window_input, now_ns,
+    recent_hangs, record, record_input_latency, record_latency_since, record_since,
+    set_action_in_flight, span, static_bytes, window_frame_counts, window_frame_mark,
+    window_frames_since, window_opening,
 };
 
 pub const ENV: &str = "ARDIA_PROFILE";
@@ -77,18 +78,18 @@ struct Started {
 static STARTED: OnceLock<Started> = OnceLock::new();
 static TELEMETRY: Mutex<Option<(Consent, Sink)>> = Mutex::new(None);
 static STOPPING: AtomicBool = AtomicBool::new(false);
-static REPORT_WAKE: OnceLock<(Mutex<bool>, Condvar)> = OnceLock::new();
+type ReporterWake = (mpsc::SyncSender<()>, Mutex<mpsc::Receiver<()>>);
+static REPORT_WAKE: OnceLock<ReporterWake> = OnceLock::new();
 
-fn report_wake() -> &'static (Mutex<bool>, Condvar) {
-    REPORT_WAKE.get_or_init(|| (Mutex::new(false), Condvar::new()))
+fn report_wake() -> &'static ReporterWake {
+    REPORT_WAKE.get_or_init(|| {
+        let (sender, receiver) = mpsc::sync_channel(1);
+        (sender, Mutex::new(receiver))
+    })
 }
 
 pub(crate) fn wake_reporter() {
-    let (lock, condvar) = report_wake();
-    if let Ok(mut woken) = lock.lock() {
-        *woken = true;
-        condvar.notify_all();
-    }
+    let _ = report_wake().0.try_send(());
 }
 
 pub fn notify_consent_change() {
@@ -197,8 +198,8 @@ pub fn stop() {
 #[cfg(test)]
 pub(crate) fn reset_telemetry_for_tests() {
     STOPPING.store(false, Ordering::Release);
-    if let Ok(mut woken) = report_wake().0.lock() {
-        *woken = false;
+    if let Ok(receiver) = report_wake().1.lock() {
+        let _ = receiver.try_recv();
     }
     if let Ok(mut slot) = TELEMETRY.lock() {
         *slot = None;
@@ -206,33 +207,13 @@ pub(crate) fn reset_telemetry_for_tests() {
 }
 
 fn wait_report_wake(timeout: Option<Duration>) -> bool {
-    let (lock, condvar) = report_wake();
-    let Ok(mut woken) = lock.lock() else {
-        if let Some(timeout) = timeout {
-            std::thread::sleep(timeout);
-        }
-        return false;
-    };
-    if *woken || STOPPING.load(Ordering::Acquire) {
-        return std::mem::take(&mut *woken);
-    }
+    let receiver = report_wake()
+        .1
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     match timeout {
-        Some(timeout) if !timeout.is_zero() => {
-            if let Ok((mut guard, _)) = condvar.wait_timeout(woken, timeout) {
-                return std::mem::take(&mut *guard);
-            }
-            false
-        }
-        Some(_) => false,
-        None => {
-            while !*woken && !STOPPING.load(Ordering::Acquire) {
-                match condvar.wait(woken) {
-                    Ok(guard) => woken = guard,
-                    Err(_) => return false,
-                }
-            }
-            std::mem::take(&mut *woken)
-        }
+        Some(limit) => receiver.recv_timeout(limit).is_ok(),
+        None => receiver.recv().is_ok(),
     }
 }
 
@@ -245,22 +226,29 @@ fn run_report_loop(mode: Mode, started: Instant, interval: Duration) {
     let mut last_summary: Option<report::Totals> = None;
     let mut written = 0;
     let mut last_telemetry = Instant::now();
+    let mut last_diagnostic = last_telemetry;
     send_telemetry(&mut telemetry, Instant::now(), interval);
     while !STOPPING.load(Ordering::Acquire) {
         let wait = match mode {
             Mode::On => telemetry.next_due_in(Instant::now(), interval),
-            Mode::Summary | Mode::Trace => Some(mode.tick()),
+            Mode::Summary | Mode::Trace => {
+                Some(mode.tick().saturating_sub(last_diagnostic.elapsed()))
+            }
         };
         let woken = wait_report_wake(wait);
         if STOPPING.load(Ordering::Acquire) {
             break;
         }
-        if mode == Mode::Summary {
+        let diagnostic_due = last_diagnostic.elapsed() >= mode.tick();
+        if diagnostic_due {
+            last_diagnostic = Instant::now();
+        }
+        if diagnostic_due && mode == Mode::Summary {
             let now = report::totals();
             log::info!(target: "ardia::profile", "{}", report::summary_text(last_summary.as_ref(), &now, 10));
             last_summary = Some(now);
         }
-        if mode == Mode::Trace && trace::pushed() != written {
+        if diagnostic_due && mode == Mode::Trace && trace::pushed() != written {
             written = trace::pushed();
             flush();
         }
@@ -1178,6 +1166,25 @@ mod overhead {
             };
             windows[std::hint::black_box(n as usize % 3)].presented(&frame);
         });
+        for enabled in [false, true, true, false] {
+            record::report_fps(enabled);
+            let cadence = FrameCadence::new(FrameSlot::Main);
+            let tick = Duration::from_nanos(8_333_333);
+            let mut at = Duration::ZERO;
+            let cost = bench(ROUNDS, |i| {
+                if std::hint::black_box(enabled) {
+                    cadence.submit(
+                        Some(tick),
+                        Some(FrameActivity::ProfileSwipe),
+                        Duration::from_millis(2),
+                        true,
+                    );
+                    at += tick * if i % 60 == 0 { 2 } else { 1 };
+                    cadence.displayed(at);
+                }
+            });
+            println!("cadence enabled={enabled} submit+display {cost:.1} ns/frame");
+        }
         let event_time = Instant::now();
         let input_ns = bench(ROUNDS, |n| {
             record_input_latency(
