@@ -10,6 +10,8 @@ mod claim_guard;
 mod pending;
 
 use claim_guard::ClaimGuard;
+pub(crate) use claim_guard::refresh_for_intent;
+pub use claim_guard::{warm, warm_for_prompt};
 #[cfg(test)]
 pub use pending::hold_for_test;
 use pending::{InstallCallback, PendingSlot};
@@ -701,6 +703,7 @@ struct State {
     started: BTreeSet<StagedCopy>,
     running: Option<StagedCopy>,
     completed: Option<(StagedCopy, Instant)>,
+    last_intent: Option<Instant>,
     generation: u64,
     epoch: u64,
     attempt: Option<Arc<Attempt>>,
@@ -786,14 +789,6 @@ pub fn start(version: &str) {
     );
 }
 
-pub fn warm(version: &str) {
-    PREWARMER.find_in_background(version, ClaimGuard::default());
-}
-
-pub fn warm_for_prompt(version: &str) {
-    PREWARMER.find_in_background(version, ClaimGuard::prompt(Instant::now()));
-}
-
 pub fn before_install(
     version: &str,
     install: impl FnOnce(InstallOutcome) + Send + 'static,
@@ -832,6 +827,7 @@ impl Prewarmer {
                 started: BTreeSet::new(),
                 running: None,
                 completed: None,
+                last_intent: None,
                 generation: 0,
                 epoch: 0,
                 attempt: None,
@@ -864,7 +860,7 @@ impl Prewarmer {
             return;
         }
         let version = version.to_owned();
-        guard.epoch = Some(self.epoch());
+        guard.epoch.get_or_insert_with(|| self.epoch());
         let found = crate::counted::thread_under(
             "update-prewarm-find",
             crate::counted::token(),
@@ -1910,7 +1906,7 @@ mod tests {
             epoch,
             install,
             once_per_copy: false,
-            rerun_completed_by: None,
+            ..Default::default()
         }
     }
 
@@ -2171,7 +2167,56 @@ mod tests {
     }
 
     #[test]
-    fn only_a_prompt_reruns_a_completed_copy_and_only_once_it_is_stale() {
+    fn install_intent_only_refreshes_a_stale_completed_build_and_debounces_misses() {
+        let prewarmer = Prewarmer::new();
+        let mut state = prewarmer.state.lock();
+        let done = Instant::now();
+        let stale = done + STALE_AFTER;
+        let copy = parked_copy();
+        assert!(ClaimGuard::intent(&mut state, "146", stale).is_none());
+        state.completed = Some((copy.clone(), done));
+        assert!(ClaimGuard::intent(&mut state, "146", stale - Duration::from_nanos(1)).is_none());
+        assert!(ClaimGuard::intent(&mut state, "147", stale).is_none());
+        let guard = ClaimGuard::intent(&mut state, "146", stale).unwrap();
+        assert!(!guard.blocks(&state, &copy));
+        assert!(ClaimGuard::intent(&mut state, "146", stale + Duration::from_secs(1)).is_none());
+        assert!(ClaimGuard::intent(&mut state, "146", stale + STALE_AFTER).is_some());
+        state.completed = Some((copy.clone(), stale));
+        assert!(guard.blocks(&state, &copy));
+    }
+
+    #[test]
+    fn install_intent_yields_to_install_replacement_or_shutdown_during_discovery() {
+        let prewarmer = Prewarmer::new();
+        let mut state = prewarmer.state.lock();
+        let done = Instant::now();
+        let copy = parked_copy();
+        state.completed = Some((copy.clone(), done));
+        let stale = done + STALE_AFTER;
+        let slot = Arc::new(PendingSlot::new(Box::new(|_| {})));
+        state.scanning.push(slot.clone());
+        assert!(ClaimGuard::intent(&mut state, "146", stale).is_none());
+        state.scanning.clear();
+        let guard = ClaimGuard::intent(&mut state, "146", stale).unwrap();
+        state.scanning.push(slot);
+        assert!(guard.blocks(&state, &copy));
+        state.scanning.clear();
+        state.installing = Some(copy.version.clone());
+        assert!(guard.blocks(&state, &copy));
+        state.installing = None;
+        let mut replacement = copy.clone();
+        replacement.executable_modified += Duration::from_secs(1);
+        assert!(guard.blocks(&state, &replacement));
+        state.running = Some(replacement);
+        assert!(guard.blocks(&state, &copy));
+        state.running = None;
+        assert!(!guard.blocks(&state, &copy));
+        state.epoch += 1;
+        assert!(guard.blocks(&state, &copy));
+    }
+
+    #[test]
+    fn a_prompt_reruns_a_completed_copy_only_once_it_is_stale() {
         let prewarmer = Prewarmer::new();
         let copy = parked_copy();
         let finished = Instant::now();
@@ -2407,7 +2452,7 @@ sleep 0.2
             epoch: Some(stale),
             install: None,
             once_per_copy: true,
-            rerun_completed_by: None,
+            ..Default::default()
         };
         assert!(
             prewarmer
