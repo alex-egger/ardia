@@ -102,6 +102,12 @@ impl LocalStore {
         self.due
     }
 
+    pub(crate) fn flush_by(&mut self, deadline: Instant) {
+        if let Some(due) = self.due.as_mut() {
+            *due = (*due).min(deadline);
+        }
+    }
+
     pub fn record(&mut self, day: String, line: String) {
         if self.gate.sealed() {
             return;

@@ -31,6 +31,7 @@ pub const MAX_LOGS: usize = 200;
 pub const BATCH_SIZE: usize = 100;
 pub const FLUSH_DELAY: Duration = Duration::from_secs(30);
 pub const URGENT_FLUSH_DELAY: Duration = Duration::from_secs(3);
+const URGENT_LOCAL_DELAY: Duration = Duration::from_millis(150);
 pub const MAX_BACKOFF: Duration = Duration::from_secs(30 * 60);
 const FIRST_BACKOFF: Duration = Duration::from_secs(30);
 const PERSIST_DELAY: Duration = Duration::from_secs(2);
@@ -1568,11 +1569,12 @@ impl Worker {
                     self.events.pop_front();
                 }
                 self.schedule_persist(persist);
-                self.schedule_flush(if urgent {
-                    URGENT_FLUSH_DELAY
+                if urgent {
+                    self.local.flush_by(Instant::now() + URGENT_LOCAL_DELAY);
+                    self.schedule_flush(URGENT_FLUSH_DELAY);
                 } else {
-                    FLUSH_DELAY
-                });
+                    self.schedule_flush(FLUSH_DELAY);
+                }
             }
             Msg::Log { record, epoch } => {
                 if self.queue_epoch.as_deref() != Some(epoch.as_str()) {
@@ -1937,6 +1939,33 @@ mod tests {
             urgent: false,
             dedupe: false,
         });
+    }
+
+    #[test]
+    fn urgent_events_expedite_only_a_pending_local_batch_without_deferring_it() {
+        let _serial = consent::TEST_PERIOD.lock();
+        let mut h = harness(true);
+        let now = Instant::now();
+        h.worker.local.flush_by(now);
+        assert!(h.worker.local.due().is_none());
+        h.worker.handle(Msg::Local {
+            day: utc_day(now_ms()),
+            line: "{}".to_owned(),
+        });
+        let normal = h.worker.local.due().unwrap();
+        h.worker.handle(Msg::Event {
+            record: event("app_fps_drop"),
+            epoch: consent::consent_epoch(),
+            persist: false,
+            urgent: true,
+            dedupe: false,
+        });
+        let urgent = h.worker.local.due().unwrap();
+        assert!(urgent <= normal);
+        assert!(urgent <= Instant::now() + URGENT_LOCAL_DELAY);
+        h.worker.local.flush_by(now);
+        h.worker.local.flush_by(normal);
+        assert_eq!(h.worker.local.due(), Some(now));
     }
 
     #[test]
