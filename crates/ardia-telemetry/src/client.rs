@@ -38,14 +38,7 @@ const PERSIST_DELAY: Duration = Duration::from_secs(2);
 const CHANNEL_CAPACITY: usize = 4096;
 const QUIT_SAVE_DEADLINE: Duration = Duration::from_secs(1);
 pub const LOCAL_KEEP_DAYS: i64 = 7;
-pub const COUNT_EVENTS: [&str; 6] = [
-    "usage_counts",
-    "tab_presses",
-    "perf_omnibox",
-    "perf_memory",
-    "telemetry_local_store",
-    "password_import",
-];
+pub use crate::local::COUNT_EVENTS;
 
 pub trait Poster: Send + Sync {
     fn post(&self, url: &str, headers: &[(&str, &str)], body: &[u8]) -> u16;

@@ -413,6 +413,7 @@ pub fn open_alert_with(
     let (bounds, most) = placement(cx);
     let on_choice: ChoiceHandler = Box::new(on_choice);
     let handle = cx.open_window(window_options(bounds), move |window, cx| {
+        crate::profiled::watch_window(ardia_profile::FrameSlot::Settings, window, cx);
         let p = palette(window.appearance());
         let view = cx.new(|cx| {
             let view = AlertView::new(spec, p, on_choice, window, cx).most_height(most);

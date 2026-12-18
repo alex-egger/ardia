@@ -2600,6 +2600,8 @@ pub struct Window {
     pub(crate) visibility_observers:
         SingleSubscriberSet<Box<dyn FnMut(WindowVisibility, &mut Window, &mut App) -> bool>>,
     frame_presented_observers: SingleSubscriberSet<FramePresentedObserver>,
+    frame_input: Option<(&'static str, Instant)>,
+    frame_origin: Cell<Option<&'static std::panic::Location<'static>>>,
     input_latency_observers: SingleSubscriberSet<InputLatencyObserver>,
     control_clicks: std::cell::OnceCell<Box<control_click::ControlClicks>>,
     input_latency_wired: Cell<bool>,
@@ -3973,6 +3975,8 @@ impl Window {
             visibility,
             visibility_observers: SingleSubscriberSet::new(),
             frame_presented_observers: SingleSubscriberSet::new(),
+            frame_input: None,
+            frame_origin: Cell::new(None),
             input_latency_observers: SingleSubscriberSet::new(),
             control_clicks: Default::default(),
             input_latency_wired: Cell::new(false),
@@ -4405,6 +4409,7 @@ impl Window {
         self.retained_state.ambient_reads.focus_changed(handle.id);
         self.sync_native_view_focus();
         self.focus_generation = self.focus_generation.wrapping_add(1);
+        self.cancel_control_click(cx);
         self.clear_pending_keystrokes(cx);
 
         cx.ambient_changed::<crate::fast::dependencies::ambient::Focus>();
@@ -4422,6 +4427,7 @@ impl Window {
         if let Some(previous) = self.focus.take() {
             self.retained_state.ambient_reads.focus_changed(previous);
             self.focus_generation = self.focus_generation.wrapping_add(1);
+            self.cancel_control_click(cx);
         }
         self.sync_native_view_focus();
         cx.ambient_changed::<crate::fast::dependencies::ambient::Focus>();
@@ -4736,6 +4742,9 @@ impl Window {
     /// Schedule the given closure to be run directly after the current frame is rendered.
     #[track_caller]
     pub fn on_next_frame(&self, callback: impl FnOnce(&mut Window, &mut App) + 'static) {
+        if self.frame_origin.get().is_none() && !self.frame_presented_observers.is_empty() {
+            self.frame_origin.set(Some(std::panic::Location::caller()));
+        }
         #[cfg(any(test, feature = "test-support"))]
         {
             let site = std::panic::Location::caller();
@@ -4751,6 +4760,16 @@ impl Window {
     #[allow(missing_docs)]
     pub fn wants_frame(&self) -> bool {
         self.invalidator.is_dirty() || self.has_pending_animation() || self.needs_present.get()
+    }
+
+    #[allow(missing_docs)]
+    pub fn take_frame_input(&mut self) -> Option<(&'static str, Instant)> {
+        self.frame_input.take()
+    }
+
+    #[allow(missing_docs)]
+    pub fn take_frame_origin(&self) -> Option<&'static std::panic::Location<'static>> {
+        self.frame_origin.take()
     }
 
     #[allow(missing_docs)]
@@ -10170,6 +10189,13 @@ impl Window {
     /// Dispatch a mouse, keyboard, or touch event on the window.
     #[profiling::function]
     pub fn dispatch_event(&mut self, event: PlatformInput, cx: &mut App) -> DispatchEventResult {
+        if !self.frame_presented_observers.is_empty() {
+            let kind = match &event {
+                PlatformInput::MouseMove(event) if event.pressed_button.is_some() => "drag",
+                _ => event.kind_name(),
+            };
+            self.frame_input = Some((kind, Instant::now()));
+        }
         if matches!(event, PlatformInput::MouseDown(_)) {
             MOUSE_DOWN_SERIAL.with(|serial| serial.set(serial.get().wrapping_add(1)));
         }
@@ -10345,6 +10371,14 @@ impl Window {
         crate::fast::layers::input::before_dispatch(self, cx, &event);
 
         let native_target = crate::fast::composition::event_target(self, &event);
+        if native_target.is_some()
+            && matches!(
+                event,
+                PlatformInput::MouseDown(_) | PlatformInput::MouseUp(_)
+            )
+        {
+            self.cancel_control_click(cx);
+        }
         if let Some(any_mouse_event) = event.mouse_event() {
             if any_mouse_event.is::<crate::MouseDownEvent>() {
                 self.last_key_down_held = None;

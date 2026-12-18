@@ -450,6 +450,7 @@ pub const PERF_EVENT: &str = "perf_gpui";
 pub const OMNIBOX_EVENT: &str = "perf_omnibox";
 pub const FREEZE_EVENT: &str = "app_freeze";
 pub const FPS_EVENT: &str = "app_fps_drop";
+pub const SLOW_FRAME_EVENT: &str = "app_slow_frame";
 
 pub struct Telemetry {
     epoch: Option<String>,
@@ -501,11 +502,7 @@ impl Telemetry {
             return Vec::new();
         }
         let mut events = Vec::new();
-        events.extend(
-            record::take_fps_events(self.consent_since_ns)
-                .into_iter()
-                .map(|fields| (FPS_EVENT, fields)),
-        );
+        events.extend(record::take_fps_events(self.consent_since_ns));
         let uptime = now.saturating_duration_since(self.started);
         for hang in hangs
             .iter()

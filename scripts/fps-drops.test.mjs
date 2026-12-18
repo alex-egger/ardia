@@ -84,22 +84,107 @@ test("atomic retention, in-place truncation and a UTC rollover deliver new drops
   assert.deepEqual(lines.map((s) => s.slice(0, 13)), ["23:59:59.000Z", "23:59:59.001Z", "23:59:59.002Z", "23:59:59.003Z", "00:00:00.000Z"]);
 });
 
+function slow(props = {}) {
+  return JSON.stringify({
+    event: "app_slow_frame", at: start,
+    properties: { window_kind: "main", activity: "keyboard", target_hz: 120, work_us: 14800, ...props },
+  }) + "\n";
+}
+
+function dead(props = {}) {
+  return JSON.stringify({
+    event: "app_suspected_dead_click", at: start,
+    properties: { window_kind: "main", control: "profile_switch", reason: "unchanged", attempts: 1, wait_ms: 1500, ...props },
+  }) + "\n";
+}
+
+test("all frame activities and component labels are accepted without inventing FPS for a slow frame", (t) => {
+  const { dir, file, reader, lines } = fixture(t);
+  const scan = reader();
+  mkdirSync(dir);
+  const activities = ["profile_swipe", "tab_drag", "scroll", "animation", "keyboard", "click", "pointer", "gesture", "drag", "redraw"];
+  const sites = [
+    "sidebar", "window", "settings", "omnibox", "onboarding", "plugins", "primitives", "bookmarks_bar",
+    "ntp", "media", "import", "alert", "little_search", "ui",
+  ];
+  writeFileSync(file, slow());
+  for (const [index, component] of sites.entries()) {
+    const props = { activity: activities[index % activities.length], component, request_line: 321 };
+    appendFileSync(file, record(start, props) + slow(props));
+  }
+  scan();
+  assert.equal(lines.length, 1 + 2 * sites.length);
+  assert.match(lines[0], /slow frame  keyboard main  work 14.80 ms \/ 8.33 ms at 120 Hz$/);
+  for (const [index, site] of sites.entries()) {
+    assert.ok(lines[2 * index + 1].endsWith(site + " line 321"));
+    assert.ok(lines[2 * index + 2].endsWith(site + " line 321"));
+    assert.doesNotMatch(lines[2 * index + 2], /FPS|missed|displayed|submitted/);
+  }
+});
+
+test("dead click output accepts only the bounded control, window, reason and counters", (t) => {
+  const { dir, file, reader, lines } = fixture(t);
+  const scan = reader();
+  mkdirSync(dir);
+  const controls = [
+    "control", "button", "tab", "menu_item", "toggle", "link", "icon_button", "tab_close", "new_tab", "profile_switch",
+    "group_toggle", "pinned_fold", "settings_toggle", "sidebar_toggle", "find_close", "downloads", "site_controls", "extensions",
+  ];
+  const surfaces = ["main", "settings", "little", "onboarding", "import", "inspector"];
+  for (const [index, control] of controls.entries()) {
+    appendFileSync(file, dead({ control, window_kind: surfaces[index % surfaces.length], reason: "no_dispatch", attempts: 2, title: "secret" }));
+  }
+  appendFileSync(file, dead({ url: "https://secret.example", coordinates: [879, 951], id: "private" }));
+  scan();
+  assert.equal(lines.length, controls.length + 1);
+  assert.equal(lines.at(-1), "23:59:59.000Z  suspected dead click  main profile_switch unchanged  attempts 1  waited 1500 ms");
+  assert.doesNotMatch(lines.join(" "), /secret|private|https|879|951/);
+});
+
+test("untrusted labels, misleading numeric strings and terminal escapes cannot reach the reporter", (t) => {
+  const { dir, file, reader, lines } = fixture(t);
+  const scan = reader();
+  mkdirSync(dir);
+  const secret = "\u001b[31msecret\nhttps://private.example";
+  for (const props of [
+    { component: secret, request_line: 1 }, { component: "sidebar", request_line: secret },
+    { component: "sidebar", request_line: 123456789 }, { component: "settings" }, { request_line: 45 },
+    { activity: ["click"] }, { window_kind: "incognito" }, { work_us: "45000" }, { target_hz: secret },
+  ]) appendFileSync(file, slow(props) + record(start, props));
+  for (const props of [
+    { control: secret }, { window_kind: secret }, { reason: secret }, { attempts: 0 }, { attempts: 256 },
+    { attempts: "1" }, { wait_ms: 0 }, { wait_ms: "1500" }, { wait_ms: 1.5 }, { window_kind: "incognito" },
+  ]) appendFileSync(file, dead(props));
+  appendFileSync(file, slow({ arbitrary: secret }));
+  scan();
+  assert.equal(lines.length, 1);
+  assert.doesNotMatch(lines[0], /secret|https|private|\u001b|\n/);
+});
+
 test("production uses one bounded aggregate query and displays only validated metrics", async () => {
   let calls = 0;
   const output = await production(async (sql) => {
     calls++;
     assert.match(sql, /^SELECT /);
-    assert.match(sql, /event = 'app_fps_drop'.*INTERVAL 1 HOUR/);
+    assert.match(sql, /event IN .*app_fps_drop.*app_slow_frame.*app_suspected_dead_click.*INTERVAL 1 HOUR/);
+    assert.match(sql, /LIMIT 20 BY event/);
     assert.match(sql, /source = 'ardia-app'.*'production'/);
     assert.doesNotMatch(sql, /distinct_id|uuid|url|title/i);
     return [
-      ["animation", "settings", "submitted", 60, "15", 30, 33333, 5100],
-      ["secret", "main", "displayed", 120, "10", 60, 16667, 1234],
-      ["scroll", "main", "displayed", 120, "secret", 60, 16667, 1234],
+      ["app_fps_drop", "settings", "animation", "submitted", 60, "15", 30, 33333, 5100],
+      ["app_slow_frame", "main", "keyboard", "", 120, "12", null, null, 18200],
+      ["app_suspected_dead_click", "import", "button", "no_dispatch", 0, "2", null, null, null],
+      ["app_fps_drop", "main", "secret", "displayed", 120, "10", 60, 16667, 1234],
+      ["app_fps_drop", "main", "scroll", "displayed", 120, "secret", 60, 16667, 1234],
+      ["app_slow_frame", "secret", "keyboard", "", 120, "13", null, null, 44100],
+      ["app_suspected_dead_click", "main", "button", "secret", 0, "1", null, null, null],
     ];
   });
   assert.equal(calls, 1);
   assert.match(output, /animation settings submitted 60 Hz  15 drops  median 30.0 FPS  p95 gap 33.33 ms  p95 work 5.10 ms/);
+  assert.match(output, /keyboard main 120 Hz  12 slow frames  p95 work 18.20 ms/);
+  assert.match(output, /import button no_dispatch  2 suspected dead clicks/);
+  assert.equal(output.split("\n").length, 4);
   assert.doesNotMatch(output, /secret/);
   assert.match(await production(async () => []), /No production FPS drops/);
 });

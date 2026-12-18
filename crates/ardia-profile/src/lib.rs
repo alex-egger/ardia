@@ -226,22 +226,29 @@ fn run_report_loop(mode: Mode, started: Instant, interval: Duration) {
     let mut last_summary: Option<report::Totals> = None;
     let mut written = 0;
     let mut last_telemetry = Instant::now();
+    let mut last_diagnostic = last_telemetry;
     send_telemetry(&mut telemetry, Instant::now(), interval);
     while !STOPPING.load(Ordering::Acquire) {
         let wait = match mode {
             Mode::On => telemetry.next_due_in(Instant::now(), interval),
-            Mode::Summary | Mode::Trace => Some(mode.tick()),
+            Mode::Summary | Mode::Trace => {
+                Some(mode.tick().saturating_sub(last_diagnostic.elapsed()))
+            }
         };
         let woken = wait_report_wake(wait);
         if STOPPING.load(Ordering::Acquire) {
             break;
         }
-        if mode == Mode::Summary {
+        let diagnostic_due = last_diagnostic.elapsed() >= mode.tick();
+        if diagnostic_due {
+            last_diagnostic = Instant::now();
+        }
+        if diagnostic_due && mode == Mode::Summary {
             let now = report::totals();
             log::info!(target: "ardia::profile", "{}", report::summary_text(last_summary.as_ref(), &now, 10));
             last_summary = Some(now);
         }
-        if mode == Mode::Trace && trace::pushed() != written {
+        if diagnostic_due && mode == Mode::Trace && trace::pushed() != written {
             written = trace::pushed();
             flush();
         }

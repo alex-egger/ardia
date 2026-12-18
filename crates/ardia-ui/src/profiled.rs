@@ -1,4 +1,4 @@
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -52,10 +52,6 @@ pub fn input_latency(sample: &InputLatencySample) -> InputLatency {
     }
 }
 
-thread_local! {
-    static SCROLLED: Cell<Option<u64>> = const { Cell::new(None) };
-}
-
 pub fn watch_main_window(id: &str, window: &Window, cx: &App) {
     watch(FrameSlot::Main, Some(id.to_owned()), window, cx);
 }
@@ -87,7 +83,7 @@ fn watch_window_with(
     let cadence = Arc::new(FrameCadence::new(slot));
     let monitor = Arc::clone(&cadence);
     let displayed = window.on_display_time(Arc::new(move |at| monitor.displayed(at)));
-    let id = window.window_handle().window_id().as_u64();
+    let mut running = None;
     window
         .on_frame_presented(move |timing, window, cx| {
             let frame = presented_frame(timing);
@@ -95,30 +91,42 @@ fn watch_window_with(
             if dragging {
                 ardia_profile::record(ardia_profile::Span::SidebarDragFrame, frame.draw());
             }
-            let scrolled = SCROLLED.get() == Some(id);
-            if scrolled {
-                SCROLLED.set(None);
-            }
-            let next = if browser
+            let origin = window.take_frame_origin();
+            let input = window.take_frame_input().and_then(|(kind, when)| {
+                (timing.submitted_at.saturating_duration_since(when)
+                    < std::time::Duration::from_millis(250))
+                .then(|| FrameActivity::from_input(kind))
+                .flatten()
+            });
+            let animated = window.has_pending_animation();
+            let activity = if browser
                 .as_deref()
                 .is_some_and(crate::sidebar::pager::active)
             {
-                Some(FrameActivity::ProfileSwipe)
-            } else if dragging && window.has_pending_animation() {
-                Some(FrameActivity::TabDrag)
-            } else if scrolled {
-                Some(FrameActivity::Scroll)
-            } else if window.has_pending_animation() {
-                Some(FrameActivity::Animation)
+                FrameActivity::ProfileSwipe
+            } else if dragging {
+                FrameActivity::TabDrag
             } else {
-                None
+                input.or(running).unwrap_or(if animated {
+                    FrameActivity::Animation
+                } else {
+                    FrameActivity::Redraw
+                })
             };
+            running = animated.then_some(activity);
             let refresh = if window.is_visible() {
                 window.refresh_interval(cx)
             } else {
                 None
             };
-            cadence.submit(refresh, next, frame.total(), displayed);
+            cadence.submit_frame(
+                refresh,
+                activity,
+                animated,
+                origin,
+                frame.total(),
+                displayed,
+            );
             if let Ok(mut frames) = frames.try_borrow_mut() {
                 frames.presented(&frame);
             }
@@ -147,7 +155,6 @@ fn listen<const SLOT: u8>(window: &mut Window) {
                 && let Some(slot) = FrameSlot::from_index(SLOT as usize)
             {
                 let id = window.window_handle().window_id().as_u64();
-                SCROLLED.set(Some(id));
                 ardia_profile::note_input(slot, id);
             }
         },

@@ -18,15 +18,39 @@ pub enum FrameActivity {
     TabDrag,
     Scroll,
     Animation,
+    Keyboard,
+    Click,
+    Pointer,
+    Gesture,
+    Drag,
+    Redraw,
 }
 
 impl FrameActivity {
-    const ALL: [Self; 4] = [
+    const ALL: [Self; 10] = [
         Self::ProfileSwipe,
         Self::TabDrag,
         Self::Scroll,
         Self::Animation,
+        Self::Keyboard,
+        Self::Click,
+        Self::Pointer,
+        Self::Gesture,
+        Self::Drag,
+        Self::Redraw,
     ];
+
+    pub fn from_input(kind: &str) -> Option<Self> {
+        Some(match kind {
+            "key_down" | "key_up" | "modifiers_changed" => Self::Keyboard,
+            "mouse_down" | "mouse_up" | "mouse_pressure" | "long_press" => Self::Click,
+            "mouse_move" | "mouse_exited" => Self::Pointer,
+            "scroll" => Self::Scroll,
+            "pinch" | "back_gesture" | "touch" => Self::Gesture,
+            "drag" | "touch_drag" | "file_drop" => Self::Drag,
+            _ => return None,
+        })
+    }
 
     fn name(self) -> &'static str {
         match self {
@@ -34,6 +58,12 @@ impl FrameActivity {
             Self::TabDrag => "tab_drag",
             Self::Scroll => "scroll",
             Self::Animation => "animation",
+            Self::Keyboard => "keyboard",
+            Self::Click => "click",
+            Self::Pointer => "pointer",
+            Self::Gesture => "gesture",
+            Self::Drag => "drag",
+            Self::Redraw => "redraw",
         }
     }
 }
@@ -136,8 +166,10 @@ pub(crate) fn fps_totals() -> [WindowFps; FrameSlot::COUNT] {
 
 #[derive(Clone, Copy)]
 struct Demand {
+    site: Option<&'static std::panic::Location<'static>>,
+    activity: FrameActivity,
+    continuous: bool,
     budget_us: u64,
-    next: Option<FrameActivity>,
     work_us: u64,
     period: u64,
     at_ns: u64,
@@ -153,11 +185,47 @@ struct DropEvent {
     frame: Demand,
 }
 
+fn component(site: &std::panic::Location<'_>) -> &'static str {
+    let file = site.file();
+    let areas = [
+        "sidebar",
+        "window",
+        "settings",
+        "omnibox",
+        "onboarding",
+        "plugins",
+        "primitives",
+        "bookmarks_bar",
+        "ntp",
+        "media",
+        "import",
+        "alert",
+        "little_search",
+    ];
+    let mut parts = file.rsplit(['/', '\\']);
+    let leaf = parts.next().unwrap_or_default().trim_end_matches(".rs");
+    if let Some(area) = areas.iter().find(|area| **area == leaf) {
+        return area;
+    }
+    parts
+        .find_map(|part| areas.iter().find(|area| **area == part).copied())
+        .unwrap_or("ui")
+}
+
 impl DropEvent {
     fn fields(self) -> Map<String, Value> {
         let mut fields = Map::new();
         fields.insert("window_kind".into(), self.slot.name().into());
         fields.insert("activity".into(), self.activity.name().into());
+        if let Some(site) = self.frame.site {
+            fields.insert("component".into(), component(site).into());
+            fields.insert("request_line".into(), site.line().into());
+        }
+        fields.insert("target_hz".into(), rate(1, self.frame.budget_us).into());
+        fields.insert("work_us".into(), self.frame.work_us.into());
+        if self.gap_us == 0 {
+            return fields;
+        }
         fields.insert(
             "fps_source".into(),
             if self.displayed {
@@ -167,10 +235,8 @@ impl DropEvent {
             }
             .into(),
         );
-        fields.insert("target_hz".into(), rate(1, self.frame.budget_us).into());
         fields.insert("fps".into(), rate(1, self.gap_us).into());
         fields.insert("frame_gap_us".into(), self.gap_us.into());
-        fields.insert("work_us".into(), self.frame.work_us.into());
         fields.insert("missed_refreshes".into(), self.missed.into());
         fields
     }
@@ -191,13 +257,20 @@ pub(crate) fn report_fps(enabled: bool) {
     }
 }
 
-pub(crate) fn take_fps_events(since_ns: u64) -> Vec<Map<String, Value>> {
+pub(crate) fn take_fps_events(since_ns: u64) -> Vec<(&'static str, Map<String, Value>)> {
     let mut batch = Vec::new();
     batch.extend(EVENTS.lock().drain(..));
     batch
         .into_iter()
         .filter(|e| e.frame.at_ns >= since_ns && e.frame.period == current_period())
-        .map(DropEvent::fields)
+        .map(|e| {
+            let kind = if e.gap_us == 0 {
+                crate::report::SLOW_FRAME_EVENT
+            } else {
+                crate::report::FPS_EVENT
+            };
+            (kind, e.fields())
+        })
         .collect()
 }
 
@@ -219,15 +292,25 @@ impl Stream {
         let gap_us = (at - last).as_micros() as u64;
         if previous.budget_us != frame.budget_us
             || previous.period != frame.period
-            || previous.next.is_none()
-            || (previous.next == Some(FrameActivity::Scroll) && frame.next != previous.next)
+            || (!previous.continuous
+                && (previous.activity != frame.activity
+                    || !matches!(
+                        previous.activity,
+                        FrameActivity::Scroll
+                            | FrameActivity::ProfileSwipe
+                            | FrameActivity::TabDrag
+                            | FrameActivity::Pointer
+                            | FrameActivity::Gesture
+                            | FrameActivity::Drag
+                    )))
+            || (!previous.continuous && gap_us > previous.budget_us * 6)
             || gap_us > 2_000_000
         {
             self.debt_us = 0;
             self.recovery = 0;
             return None;
         }
-        let activity = previous.next?;
+        let activity = previous.activity;
         let budget = frame.budget_us as i64;
         let elapsed = gap_us as i64 + self.debt_us;
         let missed = ((elapsed + budget / 2) / budget - 1).max(0);
@@ -238,7 +321,16 @@ impl Stream {
         } else {
             self.recovery.saturating_sub(1)
         };
-        Some((frame, activity, gap_us, missed as u64, first))
+        Some((
+            Demand {
+                site: previous.site.or(frame.site),
+                ..frame
+            },
+            activity,
+            gap_us,
+            missed as u64,
+            first,
+        ))
     }
 }
 
@@ -262,6 +354,25 @@ impl FrameCadence {
         work: Duration,
         displayed: bool,
     ) {
+        self.submit_frame(
+            refresh,
+            next.unwrap_or(FrameActivity::Redraw),
+            next.is_some(),
+            None,
+            work,
+            displayed,
+        );
+    }
+
+    pub fn submit_frame(
+        &self,
+        refresh: Option<Duration>,
+        activity: FrameActivity,
+        continuous: bool,
+        site: Option<&'static std::panic::Location<'static>>,
+        work: Duration,
+        displayed: bool,
+    ) {
         let Some(mut stream) = self.stream.try_lock() else {
             return;
         };
@@ -273,13 +384,26 @@ impl FrameCadence {
             return;
         };
         let stamp = now_ns();
-        stream.demand = Some(Demand {
+        let demand = Demand {
             budget_us,
-            next,
+            activity,
+            continuous,
+            site,
             work_us: work.as_micros() as u64,
             period: current_period(),
             at_ns: stamp,
-        });
+        };
+        if demand.work_us > budget_us
+            && !stream.demand.is_some_and(|prev| {
+                prev.continuous
+                    || (prev.activity == activity
+                        && prev.work_us > prev.budget_us
+                        && stamp.saturating_sub(prev.at_ns) < 100_000_000)
+            })
+        {
+            self.enqueue(demand, activity, false, 0, 0);
+        }
+        stream.demand = Some(demand);
         if !displayed {
             self.observe(&mut stream, Duration::from_nanos(stamp), false);
         }
@@ -312,8 +436,20 @@ impl FrameCadence {
                 row.dips += u64::from(first);
             }
         }
-        if first
-            && REPORTING.load(Ordering::Acquire)
+        if first {
+            self.enqueue(frame, activity, displayed, gap_us, missed);
+        }
+    }
+
+    fn enqueue(
+        &self,
+        frame: Demand,
+        activity: FrameActivity,
+        displayed: bool,
+        gap_us: u64,
+        missed: u64,
+    ) {
+        if REPORTING.load(Ordering::Acquire)
             && let Some(mut events) = EVENTS.try_lock()
             && events.len() < CAPACITY
         {
@@ -398,6 +534,51 @@ mod tests {
         submit(19);
         submit(21);
         assert!(EVENTS.lock().is_empty());
+    }
+
+    #[test]
+    fn single_frame_work_and_interactive_swipes_have_distinct_reports() {
+        let _guard = crate::tests::GLOBALS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        record::reset_for_tests();
+        let clock = record::freeze_clock(1_000_000);
+        let mut reporter = Telemetry::new(clock.now());
+        let mut tick = || reporter.tick(Some("a"), clock.now(), TELEMETRY_INTERVAL);
+        assert!(tick().is_empty());
+        let cadence = FrameCadence::new(FrameSlot::Main);
+        let emit = |activity, us| {
+            cadence.submit_frame(
+                Some(Duration::from_nanos(8_333_333)),
+                activity,
+                false,
+                Some(std::panic::Location::caller()),
+                Duration::from_micros(us),
+                false,
+            );
+        };
+        emit(FrameActivity::from_input("key_down").unwrap(), 9_200);
+        let events = tick();
+        assert_eq!(events.len(), 1);
+        let (name, fields) = &events[0];
+        assert_eq!(*name, crate::report::SLOW_FRAME_EVENT);
+        assert_eq!(fields["activity"], "keyboard");
+        assert_eq!(fields["component"], "ui");
+        assert_eq!(fields["work_us"], 9_200);
+        assert!(!fields.contains_key("fps"));
+        assert_eq!(FrameActivity::from_input("unknown"), None);
+        clock.advance(Duration::from_secs(1));
+        emit(FrameActivity::ProfileSwipe, 2_000);
+        clock.advance(Duration::from_micros(16_666));
+        emit(FrameActivity::ProfileSwipe, 2_000);
+        let events = tick();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].0, FPS_EVENT);
+        let mut fields = Map::new();
+        fps_totals()[FrameSlot::Main as usize].write(&WindowFps::EMPTY, &mut fields, "");
+        assert_eq!(fields["profile_swipe_fps"], 60.0);
+        assert_eq!(fields["profile_swipe_fps_source"], "submitted");
+        assert_eq!(fields["profile_swipe_missed_refreshes"], 1);
     }
 
     #[test]
