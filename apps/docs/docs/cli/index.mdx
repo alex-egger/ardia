@@ -62,7 +62,7 @@ Once the command is linked, choose **Copy Prompt** on its Settings page and past
 Expect **Example Domain**. To try the same read-only task from a terminal:
 
 ```bash
-ardia browse script --close -e "return await withTab('https://example.com', p => p.title())"
+ardia browse script 'const [page] = await read("https://example.com"); return page.title;'
 ```
 
 If your agent doesn't see the skill, run `ardia skills status`. After adding an agent, run `ardia skills install --auto` and restart its session. See [multi-step scripts](/cli/browse#multi-step-tasks) for a comparison across pages.
