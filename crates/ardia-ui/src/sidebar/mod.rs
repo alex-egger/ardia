@@ -1551,6 +1551,7 @@ impl Element for CachedSlidingPage {
             gpui::AvailableSpace::Definite(bounds.size.width),
             gpui::AvailableSpace::Definite(bounds.size.height),
         );
+        let assets_before = window.pending_asset_loads();
         element.layout_as_root(available, window, cx);
         if a11y_active {
             element.prepaint_at(bounds.origin, window, cx);
@@ -1559,7 +1560,6 @@ impl Element for CachedSlidingPage {
         let capture_mask = slide_capture_mask(bounds);
         let window_key = self.slot_key.split(':').next().unwrap_or("");
         let settle_before = crate::primitives::virtual_list::settle_generation();
-        let assets_before = window.pending_asset_loads();
         let (((_, dropped_deferred), debug_bounds), places) = list_motion::capture_places(|| {
             window.capture_debug_bounds(|window| {
                 window.prepaint_inert_for_snapshot(capture_mask, |window| {
@@ -1632,10 +1632,9 @@ impl Element for CachedSlidingPage {
                 {
                     page_snapshots::keep(
                         self.slot_key.clone(),
+                        self.profile.clone(),
                         CachedPageSnapshot {
                             key: self.snap_key.clone(),
-                            profile: self.profile.clone(),
-                            settled: window.pending_asset_loads() == 0,
                             scale,
                             epoch,
                             snapshot: std::rc::Rc::clone(&snapshot),

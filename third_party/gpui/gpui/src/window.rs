@@ -4224,6 +4224,11 @@ impl Window {
         subscription
     }
 
+    #[allow(missing_docs)]
+    pub fn on_display_time(&self, callback: Arc<dyn Fn(Duration) + Send + Sync>) -> bool {
+        self.platform_window.on_display_time(callback)
+    }
+
     fn measures_frames(&self) -> bool {
         cfg!(feature = "profiler") || !self.frame_presented_observers.is_empty()
     }
@@ -4738,10 +4743,13 @@ impl Window {
 
     #[allow(missing_docs)]
     pub fn wants_frame(&self) -> bool {
-        self.invalidator.is_dirty()
-            || !self.next_frame_callbacks.borrow().is_empty()
+        self.invalidator.is_dirty() || self.has_pending_animation() || self.needs_present.get()
+    }
+
+    #[allow(missing_docs)]
+    pub fn has_pending_animation(&self) -> bool {
+        !self.next_frame_callbacks.borrow().is_empty()
             || self.scene_animation_interval.get().is_some()
-            || self.needs_present.get()
     }
 
     #[allow(missing_docs)]
@@ -13311,6 +13319,28 @@ mod tests {
         );
         platform_window.simulate_frame_request(RequestFrameOptions::default());
         assert_eq!(frames.borrow().len(), 1, "and only until it is presented");
+    }
+
+    #[gpui::test]
+    fn display_time_fallback_distinguishes_animation_from_redraw(cx: &mut TestAppContext) {
+        let window = cx.add_window(|_, _| EmptyView);
+        window
+            .update(cx, |_, window, cx| {
+                assert!(!window.on_display_time(std::sync::Arc::new(|_| unreachable!())));
+                window.request_redraw();
+                assert!(window.wants_frame());
+                assert!(!window.has_pending_animation());
+                window.on_next_frame(|_, _| {});
+                assert!(window.has_pending_animation());
+                assert_eq!(window.simulate_next_frame(cx), 1);
+                assert!(!window.has_pending_animation());
+                window
+                    .scene_animation_interval
+                    .set(Some(Duration::from_millis(8)));
+                assert!(window.has_pending_animation());
+                window.scene_animation_interval.set(None);
+            })
+            .expect("window");
     }
 
     #[gpui::test]

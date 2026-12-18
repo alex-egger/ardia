@@ -3291,6 +3291,15 @@ impl PlatformWindow for MacWindow {
         self.0.as_ref().lock().request_frame_callback = Some(callback);
     }
 
+    fn on_display_time(&self, callback: Arc<dyn Fn(Duration) + Send + Sync>) -> bool {
+        let mut lock = self.0.lock();
+        if lock.closed.load(Ordering::Acquire) {
+            return false;
+        }
+        lock.renderer.set_display_time_callback(callback);
+        true
+    }
+
     fn on_input_latency(&self, callback: Option<Box<dyn FnMut(InputLatencySample)>>) {
         let mut lock = self.0.lock();
         let FrameSource::Metal(metal_frames) = &lock.frame_source else {

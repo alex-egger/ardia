@@ -90,7 +90,18 @@ fn a_released_partial_sidebar_swipe_settles_on_interactive_frames(cx: &mut TestA
 
 #[gpui::test]
 fn five_profiles_with_121_tabs_follow_every_120hz_swipe_frame(cx: &mut TestAppContext) {
-    use super::support::{row_selector, swipe_event};
+    assert_swipe_frames(cx, true);
+}
+
+#[gpui::test]
+fn five_profiles_with_121_tabs_follow_every_120hz_swipe_frame_with_fallback_backdrop(
+    cx: &mut TestAppContext,
+) {
+    assert_swipe_frames(cx, false);
+}
+
+fn assert_swipe_frames(cx: &mut TestAppContext, native_backdrop: bool) {
+    use super::support::{MacGlass, row_selector, swipe_event};
     use crate::UiHost;
     use crate::sidebar::{motion_clock, tab_row::rows_built};
     use std::time::Duration;
@@ -131,6 +142,12 @@ fn five_profiles_with_121_tabs_follow_every_120hz_swipe_frame(cx: &mut TestAppCo
             store.dispatch(Action::ActivateTab { tab }).unwrap();
         }
     });
+    let mut visual = browser.visual(cx);
+    if native_backdrop {
+        visual.composite_mac_glass(true);
+    } else {
+        visual.set_composites_visual_effects(false);
+    }
     browser.settle_rows(cx);
     let state = browser.state();
     assert_eq!(state.tabs.len(), 121);
@@ -140,11 +157,11 @@ fn five_profiles_with_121_tabs_follow_every_120hz_swipe_frame(cx: &mut TestAppCo
     let at = sidebar.center();
     let dx = -f32::from(sidebar.size.width) / 10.0;
     let tick = Duration::from_secs_f64(1.0 / 120.0);
-    let mut visual = browser.visual(cx);
     visual.simulate_mouse_move(at, None, Modifiers::none());
     visual.simulate_event(swipe_event(at, 0.0, gpui::ScrollPhase::Began));
     let mut last_x = f32::INFINITY;
     let mut built = Vec::new();
+    let mut epochs = Vec::new();
     for frame in 0..20 {
         let before = rows_built();
         if frame == 12 {
@@ -159,6 +176,7 @@ fn five_profiles_with_121_tabs_follow_every_120hz_swipe_frame(cx: &mut TestAppCo
         cx.run_until_parked();
         let x = f32::from(browser.drawn(cx, row).left());
         built.push(rows_built() - before);
+        epochs.push(visual.update(|window, _| window.scene_snapshot_epoch()));
         assert!(
             x < last_x,
             "frame {frame} stalled at {x} after {last_x}, rows rebuilt: {built:?}"
@@ -167,7 +185,18 @@ fn five_profiles_with_121_tabs_follow_every_120hz_swipe_frame(cx: &mut TestAppCo
     }
     assert_eq!(&browser.profile(), work);
     if std::env::var_os("ARDIA_MOTION_DUMP").is_some() {
-        eprintln!("120Hz swipe rows rebuilt per frame: {built:?}");
+        eprintln!(
+            "120Hz swipe native_backdrop={native_backdrop} rows rebuilt per frame: {built:?}, snapshot epochs: {epochs:?}"
+        );
+    }
+    if native_backdrop {
+        assert!(
+            built[3..12]
+                .iter()
+                .chain(&built[15..])
+                .all(|&rows| rows == 0),
+            "steady tracking and spring frames should reuse both pages: {built:?}, epochs: {epochs:?}"
+        );
     }
 }
 
