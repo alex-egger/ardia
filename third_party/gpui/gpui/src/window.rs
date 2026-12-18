@@ -70,6 +70,7 @@ use uuid::Uuid;
 pub(crate) mod a11y;
 #[cfg(test)]
 mod catch_panic_tests;
+mod control_click;
 #[cfg(test)]
 mod input_frame_tests;
 mod liquid_glass;
@@ -82,6 +83,7 @@ mod prompts;
 mod visual_effect;
 
 pub use a11y::A11ySubtreeBuilder;
+pub use control_click::ControlClick;
 pub use liquid_glass::{PaintGlassSurface, PaintLiquidGlass};
 pub use native_view::NativeViewInputStep;
 use native_view::NativeViewState;
@@ -2599,6 +2601,7 @@ pub struct Window {
         SingleSubscriberSet<Box<dyn FnMut(WindowVisibility, &mut Window, &mut App) -> bool>>,
     frame_presented_observers: SingleSubscriberSet<FramePresentedObserver>,
     input_latency_observers: SingleSubscriberSet<InputLatencyObserver>,
+    control_clicks: std::cell::OnceCell<Box<control_click::ControlClicks>>,
     input_latency_wired: Cell<bool>,
     draw_phases: Option<(Instant, DrawPhases)>,
     unpresented_frame: Option<DrawnFrame>,
@@ -3679,6 +3682,9 @@ impl Window {
                 handle
                     .update(&mut cx, |_, window, cx| {
                         window.active.set(active);
+                        if !active {
+                            window.cancel_control_click(cx);
+                        }
                         let keys = crate::fast::dependencies::AmbientInput::of(window);
                         window.modifiers = window.platform_window.modifiers();
                         window.capslock = window.platform_window.capslock();
@@ -3968,6 +3974,7 @@ impl Window {
             visibility_observers: SingleSubscriberSet::new(),
             frame_presented_observers: SingleSubscriberSet::new(),
             input_latency_observers: SingleSubscriberSet::new(),
+            control_clicks: Default::default(),
             input_latency_wired: Cell::new(false),
             draw_phases: None,
             unpresented_frame: None,
@@ -4222,6 +4229,11 @@ impl Window {
                 })));
         }
         subscription
+    }
+
+    #[allow(missing_docs)]
+    pub fn on_display_time(&self, callback: Arc<dyn Fn(Duration) + Send + Sync>) -> bool {
+        self.platform_window.on_display_time(callback)
     }
 
     fn measures_frames(&self) -> bool {
@@ -4738,10 +4750,13 @@ impl Window {
 
     #[allow(missing_docs)]
     pub fn wants_frame(&self) -> bool {
-        self.invalidator.is_dirty()
-            || !self.next_frame_callbacks.borrow().is_empty()
+        self.invalidator.is_dirty() || self.has_pending_animation() || self.needs_present.get()
+    }
+
+    #[allow(missing_docs)]
+    pub fn has_pending_animation(&self) -> bool {
+        !self.next_frame_callbacks.borrow().is_empty()
             || self.scene_animation_interval.get().is_some()
-            || self.needs_present.get()
     }
 
     #[allow(missing_docs)]
@@ -13311,6 +13326,28 @@ mod tests {
         );
         platform_window.simulate_frame_request(RequestFrameOptions::default());
         assert_eq!(frames.borrow().len(), 1, "and only until it is presented");
+    }
+
+    #[gpui::test]
+    fn display_time_fallback_distinguishes_animation_from_redraw(cx: &mut TestAppContext) {
+        let window = cx.add_window(|_, _| EmptyView);
+        window
+            .update(cx, |_, window, cx| {
+                assert!(!window.on_display_time(std::sync::Arc::new(|_| unreachable!())));
+                window.request_redraw();
+                assert!(window.wants_frame());
+                assert!(!window.has_pending_animation());
+                window.on_next_frame(|_, _| {});
+                assert!(window.has_pending_animation());
+                assert_eq!(window.simulate_next_frame(cx), 1);
+                assert!(!window.has_pending_animation());
+                window
+                    .scene_animation_interval
+                    .set(Some(Duration::from_millis(8)));
+                assert!(window.has_pending_animation());
+                window.scene_animation_interval.set(None);
+            })
+            .expect("window");
     }
 
     #[gpui::test]

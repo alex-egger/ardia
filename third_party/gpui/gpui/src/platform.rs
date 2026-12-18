@@ -1721,6 +1721,11 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
         WindowInsets::default()
     }
 
+    #[allow(missing_docs)]
+    fn on_display_time(&self, _callback: Arc<dyn Fn(Duration) + Send + Sync>) -> bool {
+        false
+    }
+
     /// Sets the callback that receives this window's input latency samples on
     /// the main thread, or clears it with `None`. Platforms that don't measure
     /// input latency never invoke it.
