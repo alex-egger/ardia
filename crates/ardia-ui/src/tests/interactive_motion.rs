@@ -88,6 +88,89 @@ fn a_released_partial_sidebar_swipe_settles_on_interactive_frames(cx: &mut TestA
     );
 }
 
+#[gpui::test]
+fn five_profiles_with_121_tabs_follow_every_120hz_swipe_frame(cx: &mut TestAppContext) {
+    use super::support::{row_selector, swipe_event};
+    use crate::UiHost;
+    use crate::sidebar::{motion_clock, tab_row::rows_built};
+    use std::time::Duration;
+
+    let _clock = SteppedClock::start();
+    let browser = Browser::open_with(cx, |host| {
+        let store = host.store();
+        for name in ["Work", "Travel", "Projects", "School"] {
+            store
+                .dispatch(Action::CreateProfile {
+                    name: name.into(),
+                    color: None,
+                    icon: None,
+                })
+                .unwrap();
+        }
+        let state = store.snapshot();
+        let window = &state.window_order[0];
+        for profile in state.profile_order.iter() {
+            for index in 0..24 {
+                store
+                    .dispatch(Action::NewTab {
+                        window: window.clone(),
+                        tab: ardia_state::NewTab {
+                            profile: Some(profile.clone()),
+                            url: Some(format!("https://site{index}.test/")),
+                            background: true,
+                            ..Default::default()
+                        },
+                    })
+                    .unwrap();
+            }
+        }
+        for profile in state.profile_order[..2].iter().rev() {
+            let tab = store.snapshot().view_tabs(window.as_str(), Some(profile))[0]
+                .id
+                .clone();
+            store.dispatch(Action::ActivateTab { tab }).unwrap();
+        }
+    });
+    browser.settle_rows(cx);
+    let state = browser.state();
+    assert_eq!(state.tabs.len(), 121);
+    let work = &state.profile_order[1];
+    let row = row_selector(&state.windows[&browser.window].active_tab_ids[work]);
+    let sidebar = browser.drawn(cx, "sidebar");
+    let at = sidebar.center();
+    let dx = -f32::from(sidebar.size.width) / 10.0;
+    let tick = Duration::from_secs_f64(1.0 / 120.0);
+    let mut visual = browser.visual(cx);
+    visual.simulate_mouse_move(at, None, Modifiers::none());
+    visual.simulate_event(swipe_event(at, 0.0, gpui::ScrollPhase::Began));
+    let mut last_x = f32::INFINITY;
+    let mut built = Vec::new();
+    for frame in 0..20 {
+        let before = rows_built();
+        if frame == 12 {
+            visual.simulate_event(swipe_event(at, 0.0, gpui::ScrollPhase::Ended));
+        }
+        motion_clock::advance(tick);
+        cx.executor().advance_clock(tick);
+        if frame < 12 {
+            visual.simulate_event(swipe_event(at, dx, gpui::ScrollPhase::Changed));
+        }
+        cx.simulate_display_frame(browser.handle.into());
+        cx.run_until_parked();
+        let x = f32::from(browser.drawn(cx, row).left());
+        built.push(rows_built() - before);
+        assert!(
+            x < last_x,
+            "frame {frame} stalled at {x} after {last_x}, rows rebuilt: {built:?}"
+        );
+        last_x = x;
+    }
+    assert_eq!(&browser.profile(), work);
+    if std::env::var_os("ARDIA_MOTION_DUMP").is_some() {
+        eprintln!("120Hz swipe rows rebuilt per frame: {built:?}");
+    }
+}
+
 fn assert_page_follows_the_card(page_x: f32, visible_x: f32) {
     if crate::content::held_viewport::HELD_PAGES_FOLLOW_THE_CARD {
         assert_eq!(page_x, visible_x, "the page isn't glued to the card edge");

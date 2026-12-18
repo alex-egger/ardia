@@ -506,6 +506,7 @@ fn a_swipe_over_a_strip_that_can_still_scroll_scrolls_it_first(cx: &mut TestAppC
 
 #[gpui::test]
 fn a_showing_selected_row_pill_slides_with_its_page_mid_swipe(cx: &mut TestAppContext) {
+    let _clock = super::support::SteppedClock::start();
     let browser = Browser::open(cx);
     let home = browser.profile();
     browser.create_profile(cx, "Work", Some(ardia_theme::ProfileColor::Green));
@@ -526,8 +527,12 @@ fn a_showing_selected_row_pill_slides_with_its_page_mid_swipe(cx: &mut TestAppCo
         });
         visual.run_until_parked();
     }
-    std::thread::sleep(std::time::Duration::from_millis(
-        crate::sidebar::selected_pill::SETTLE_MS + 50,
+    crate::sidebar::motion_clock::advance(std::time::Duration::from_millis(
+        crate::sidebar::selected_pill::SETTLE_MS,
+    ));
+    browser.redraw(cx);
+    crate::sidebar::motion_clock::advance(std::time::Duration::from_millis(
+        crate::sidebar::selected_pill::ENTER_MS,
     ));
     browser.redraw(cx);
     assert!(
@@ -539,6 +544,19 @@ fn a_showing_selected_row_pill_slides_with_its_page_mid_swipe(cx: &mut TestAppCo
     let before = pill(cx).origin.x - row(cx).origin.x;
     hold_mid_swipe(&browser, cx);
     browser.redraw(cx);
+    let built = crate::sidebar::tab_row::rows_built();
+    crate::sidebar::motion_clock::advance(std::time::Duration::from_secs_f64(1.0 / 120.0));
+    visual.simulate_event(swipe_event(
+        list.center(),
+        -20.0,
+        gpui::ScrollPhase::Changed,
+    ));
+    visual.run_until_parked();
+    assert_eq!(
+        crate::sidebar::tab_row::rows_built(),
+        built,
+        "a stationary pill can slide with the cached page"
+    );
     let slid = row(cx).origin.x - list.origin.x;
     assert!(slid.abs() > gpui::px(20.), "the page slid {slid:?}");
     let during = pill(cx).origin.x - row(cx).origin.x;
@@ -550,6 +568,7 @@ fn a_showing_selected_row_pill_slides_with_its_page_mid_swipe(cx: &mut TestAppCo
 
 #[gpui::test]
 fn a_showing_selected_row_pill_clips_to_the_sidebar_on_right_swipe(cx: &mut TestAppContext) {
+    let _clock = super::support::SteppedClock::start();
     let browser = Browser::open(cx);
     browser.visual(cx).composite_mac_glass(true);
     crate::look::note_liquid_glass_available(true);
@@ -584,8 +603,12 @@ fn a_showing_selected_row_pill_clips_to_the_sidebar_on_right_swipe(cx: &mut Test
         });
         visual.run_until_parked();
     }
-    std::thread::sleep(std::time::Duration::from_millis(
-        crate::sidebar::selected_pill::SETTLE_MS + 50,
+    crate::sidebar::motion_clock::advance(std::time::Duration::from_millis(
+        crate::sidebar::selected_pill::SETTLE_MS,
+    ));
+    browser.redraw(cx);
+    crate::sidebar::motion_clock::advance(std::time::Duration::from_millis(
+        crate::sidebar::selected_pill::ENTER_MS,
     ));
     browser.redraw(cx);
     assert!(browser.bounds(cx, "selected-row-pill").is_some());

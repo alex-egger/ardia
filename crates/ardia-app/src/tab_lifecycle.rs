@@ -4166,6 +4166,49 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn an_over_budget_sweep_skips_the_task_manager_until_a_tab_can_sleep() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let _scope = crate::control_scope::ControlScope::isolated();
+        let world = World::new(7);
+        let now = ardia_state::store::now_ms() + 60 * MINUTE_MS;
+        for tab in &world.hidden {
+            world.seen(tab, now);
+        }
+        let victim = &world.hidden[0];
+        let session = world
+            .engine
+            .tab_info(world.engine_tab(victim))
+            .unwrap()
+            .tab_id;
+        let reads = Arc::new(AtomicUsize::new(0));
+        let counted = reads.clone();
+        world
+            .engine
+            .set_service_handler("ac_tasks_list", move |_, _| {
+                counted.fetch_add(1, Ordering::SeqCst);
+                Ok(json!({"tasks": [{"pid": 32, "memory": 1_u64 << 30, "tabIds": [session]}]}))
+            });
+        world.app.bridge.lock().lifecycle.footprint.bytes = Some(4 << 30);
+        let sweep = |at| {
+            world
+                .app
+                .sweep_if_due(&world.app.store().snapshot(), at, false);
+            world.pump();
+        };
+        sweep(now);
+        assert_eq!(reads.load(Ordering::SeqCst), 0);
+        assert_eq!(world.app.bridge.lock().lifecycle.last_sweep_at, Some(now));
+        world.seen(victim, now - 40 * MINUTE_MS);
+        sweep(now + SWEEP_EVERY_MS - 1);
+        assert_eq!(reads.load(Ordering::SeqCst), 0);
+        sweep(now + SWEEP_EVERY_MS);
+        assert_eq!(reads.load(Ordering::SeqCst), 1);
+        assert!(world.asleep(victim));
+        assert!(!world.asleep(&world.front));
+    }
+
+    #[test]
     fn the_memory_budget_counts_the_whole_footprint_and_rechecks_it_before_sleeping_the_heavy_tab()
     {
         let world = World::new(7);

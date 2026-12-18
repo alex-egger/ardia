@@ -199,6 +199,7 @@ pub fn visible_slots(position: f32, pages: usize) -> Vec<usize> {
 struct PageSnapKey {
     sections_gen: u64,
     active: Option<ardia_state::TabId>,
+    selected_pill: selected_pill::Snapshot,
     scroll_y: u32,
     width: u32,
     height: u32,
@@ -1746,14 +1747,16 @@ fn pages(
             && !motion_busy(c.window.id.as_str())
             && !crate::sidebar::drag::active(c)
             && !crate::sidebar::hover_card::has_overlay(c.window.id.as_str())
-            && !crate::sidebar::selected_pill::active_on_page(
-                c,
-                &slot_key,
-                page_active_tab.map(|t| &t.id),
-            )
             && !crate::sidebar::live_folders::has_folders(c, &profile)
             && c.host.sidebar_player_tab(&c.window.id, &profile).is_none();
-        if can_snapshot {
+        if can_snapshot
+            && let Some(selected_pill) = selected_pill::snapshot(
+                c,
+                &slot_key,
+                handle.bounds(),
+                page_active_tab.map(|t| &t.id),
+            )
+        {
             let scroll_y = crate::scale::points(handle.offset().y).to_bits();
             let (sections_gen, active, dark, glass, text_bits, accent_bits, other_holder) =
                 if profile == current {
@@ -1785,6 +1788,7 @@ fn pages(
             let snap_key = PageSnapKey {
                 sections_gen,
                 active,
+                selected_pill,
                 scroll_y,
                 width: width.to_bits(),
                 height: page_height.to_bits(),
