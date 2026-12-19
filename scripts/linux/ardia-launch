@@ -59,6 +59,14 @@ if [[ $EUID -ne 0 && -f "$ardia_command" && -x "$ardia_command" ]] && names_a_co
   exec "$ardia_command" "$@"
 fi
 
+if [[ -z "${CHROME_WRAPPER:-}" ]]; then
+  if [[ -n "${APPIMAGE:-}" ]]; then
+    export CHROME_WRAPPER="$APPIMAGE"
+  elif [[ ! -f /.flatpak-info ]]; then
+    export CHROME_WRAPPER="$(readlink -f -- "$0")"
+  fi
+fi
+
 number() {
   if [[ -r "$1" ]]; then tr -dc '0-9' < "$1"; else printf '%s' "$2"; fi
 }

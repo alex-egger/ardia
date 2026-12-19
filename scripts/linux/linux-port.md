@@ -2816,7 +2816,10 @@ prerequisite for naming the Linux executable `ardia`.
   switch it adds with `--ardia-added-no-startup-window`. `ProcessCmdLineImpl` (`chromium-linux-open-urls.patch`) drops
   the marked switch for a launch that names a web app (`ChromiumOpensWebApp`: a nonempty `--app-id`, or an `--app` URL
   accepted by Chromium's app URL policy), unless the instance or the launch is hidden. An installed app's desktop
-  entry opens the app whether Ardia is already running or starts with the launch. Chromium can replay the marked
+  entry opens the app whether Ardia is already running or starts with the launch. The launcher exports
+  `CHROME_WRAPPER` (the AppImage file for an AppImage, `lib/ardia/ardia-launch` otherwise, and nothing under
+  Flatpak), so Chromium writes the entry's `Exec` through the launcher and a cold start gets the same Wayland and
+  sandbox setup as any other launch. Chromium can replay the marked
   command line on restart to reopen the app. For web app launches, Chromium keeps an explicit
   `--no-startup-window` without the marker. Wrappers that reuse Chromium's arguments must remove
   `--ardia-added-no-startup-window` when requesting explicit suppression.

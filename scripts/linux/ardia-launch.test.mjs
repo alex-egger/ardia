@@ -519,3 +519,37 @@ test("a WAYLAND_SOCKET that isn't a plain fd number, an X11 session, or no share
   assert.deepEqual(launch(t, [], { ...app, env: { WAYLAND_SOCKET: "3", XDG_SESSION_TYPE: "x11" } }), ["browser --ozone-platform=x11"]);
   assert.deepEqual(launch(t, [], { appLibrary: true, env: { WAYLAND_SOCKET: "3" } }), ["browser --ozone-platform=x11"]);
 });
+
+function printsWrapper(root, program = "lib/ardia/ardia") {
+  executable(join(root, program), 'printf "wrapper=%s\\n" "${CHROME_WRAPPER:-unset}"');
+}
+
+test("the browser gets CHROME_WRAPPER pointing at the launcher", (t) => {
+  const lines = launch(t, ["--version"], { setup: (root) => printsWrapper(root) });
+  assert.deepEqual(lines, ["wrapper=ROOT/lib/ardia/ardia-launch"]);
+});
+
+test("an AppImage points CHROME_WRAPPER at the AppImage file", (t) => {
+  const lines = launch(t, ["--version"], {
+    env: { APPDIR: "ROOT", APPIMAGE: "ROOT/Ardia.AppImage" },
+    setup: (root) => printsWrapper(root),
+  });
+  assert.deepEqual(lines, ["wrapper=ROOT/Ardia.AppImage"]);
+});
+
+test("Flatpak leaves CHROME_WRAPPER unset", (t) => {
+  const lines = launch(t, ["--version"], {
+    flatpak: true,
+    env: { FLATPAK_ID: "dev.ardia.Ardia" },
+    setup: (root) => printsWrapper(root, "bin/cobalt"),
+  });
+  assert.deepEqual(lines, ["wrapper=unset"]);
+});
+
+test("an inherited CHROME_WRAPPER is kept", (t) => {
+  const lines = launch(t, ["--version"], {
+    env: { CHROME_WRAPPER: "/opt/ardia/ardia" },
+    setup: (root) => printsWrapper(root),
+  });
+  assert.deepEqual(lines, ["wrapper=/opt/ardia/ardia"]);
+});
